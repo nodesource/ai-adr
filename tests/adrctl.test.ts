@@ -234,6 +234,17 @@ describe("command line", () => {
     assert.throws(() => parse(["relevant", "--format", "xml"]), /invalid value/);
     assert.throws(() => parse(["nope"]), /unknown command/);
   });
+
+  test("a reader that stops early does not crash adrctl", async () => {
+    // As in `adrctl list | head -1`: the reader has closed the pipe by the time adrctl writes.
+    const child = spawn(process.execPath, [BUNDLE, "--help"], { stdio: ["ignore", "pipe", "pipe"] });
+    child.stdout.destroy();
+    let stderr = "";
+    child.stderr.on("data", (d) => (stderr += d));
+    const status = await new Promise<number | null>((resolve) => child.on("close", resolve));
+    assert.equal(stderr, "");
+    assert.equal(status, 0);
+  });
 });
 
 describe("validation", () => {

@@ -3640,4 +3640,10 @@ adrctl: error: ${err.message}
 }
 
 // src/bin.ts
+for (const stream of [process.stdout, process.stderr]) {
+  stream.on("error", (err) => {
+    if (err.code !== "EPIPE") throw err;
+    process.exit();
+  });
+}
 process.exitCode = main(process.argv.slice(2));
