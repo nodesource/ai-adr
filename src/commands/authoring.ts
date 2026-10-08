@@ -136,6 +136,7 @@ function writeNewAdr(
   for (const n of supersedes) findAdr(existing, n); // must exist
   const repos = splitCsv(args.repos);
   const updates: Record<string, FmValue> = {
+    number: String(number),
     status: "proposed",
     date: today(),
     "decision-makers": splitCsv(args.decisionMakers),
@@ -207,6 +208,7 @@ export function renumberInTree(adrDir: string, target: Adr, newN: number, only: 
     const original = readText(p);
     let updated = original.replace(ADR_REF_RE, (m0: string, g1: string) => (Number.parseInt(g1, 10) === oldN ? fmtId(newN) : m0));
     updated = replaceAllLiteral(updated, oldName, newName);
+    if (name === newName && target.meta["number"] != null) updated = setFrontMatter(updated, { number: String(newN) });
     if (updated !== original) {
       writeText(p, updated, original);
       if (!changed.includes(p)) changed.push(p);

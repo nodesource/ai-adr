@@ -11,6 +11,7 @@ import {
   DEFAULT_BRANCH,
   DEFAULT_DIR,
   FALLBACK_DIRS,
+  LOCAL_DEFAULT_DIR,
   loadAdrs,
   numbersInNames,
   type Adr,
@@ -292,8 +293,30 @@ export function resolveStore(args: Args): Store {
     const root = path.join(cacheHome(), "repos", repoSlug(repo));
     return new Store({ mode: "shared-cache", root, dir: cfg["dir"] ?? DEFAULT_DIR, repo, ...common });
   }
-  const dir = cfg["dir"] ?? FALLBACK_DIRS.find((d) => isDir(path.join(codeRoot, d))) ?? DEFAULT_DIR;
+  const dir =
+    cfg["dir"] ?? toolDir(codeRoot) ?? FALLBACK_DIRS.find((d) => isDir(path.join(codeRoot, d))) ?? LOCAL_DEFAULT_DIR;
   return new Store({ mode: "local", root: codeRoot, dir, repo: null, ...common });
+}
+
+/**
+ * The ADR directory another tool has configured for this repository: adr-tools' and
+ * adrs' `.adr-dir` file, or the top-level `adr_dir` in adrs' `adrs.toml`.
+ */
+export function toolDir(root: string): string | null {
+  const adrDirFile = path.join(root, ".adr-dir");
+  if (isFile(adrDirFile)) {
+    const d = readText(adrDirFile).split(/\r?\n/)[0]?.trim();
+    if (d) return d;
+  }
+  const toml = path.join(root, "adrs.toml");
+  if (isFile(toml)) {
+    for (const line of readText(toml).split(/\r?\n/)) {
+      if (/^\s*\[/.test(line)) break; // only top-level keys
+      const m = /^\s*adr_dir\s*=\s*["']([^"']+)["']/.exec(line);
+      if (m) return m[1]!;
+    }
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -610,6 +633,26 @@ export function makeUpdateWorktree(store: Store, name: string): { work: string; 
   const work = path.join(store.worktreeRoot(), shortDirName(`update-${name}`));
   addWorktree(store, work, ["--no-track", "-b", branch, work, store.remoteRef]);
   return { work, branch };
+}
+
+/**
+ * A worktree on a new `adr/<base>` branch from the latest main, adding -2, -3, ... to the
+ * name while a branch or directory by that name already exists (e.g. a second import).
+ */
+export function makeFreshWorktree(store: Store, base: string): { work: string; branch: string } {
+  if (!store.hasRemote()) throw new AdrError(`${store.remoteRef} not found in ${store.root}`);
+  for (let i = 1; ; i++) {
+    const suffix = i === 1 ? "" : `-${i}`;
+    const branch = `adr/${base}${suffix}`;
+    const work = path.join(store.worktreeRoot(), shortDirName(base) + suffix);
+    const taken =
+      exists(work) ||
+      gitOk(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], store.root) ||
+      gitOk(["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branch}`], store.root);
+    if (taken) continue;
+    addWorktree(store, work, ["--no-track", "-b", branch, work, store.remoteRef]);
+    return { work, branch };
+  }
 }
 
 export interface WorktreeInfo {

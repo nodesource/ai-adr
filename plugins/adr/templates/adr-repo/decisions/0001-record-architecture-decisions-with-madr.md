@@ -1,4 +1,5 @@
 ---
+number: 1
 status: accepted
 date: {{date}}
 decision-makers: [architecture-team]

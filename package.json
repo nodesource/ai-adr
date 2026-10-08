@@ -1,6 +1,6 @@
 {
   "name": "adrctl",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Manage a team's shared Architecture Decision Records (MADR) in git, built for AI coding agents.",
   "private": true,
   "type": "module",
@@ -22,7 +22,13 @@
   },
   "devDependencies": {
     "@types/node": "22.20.5",
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
     "esbuild": "0.28.2",
     "typescript": "7.0.2"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nodesource/ai-adr.git"
   }
 }

@@ -1,7 +1,18 @@
 {
   "name": "adr",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Team Architecture Decision Records in a shared git repository: consult, propose, manage and review ADRs, and check code changes against them.",
-  "author": { "name": "Bryce Baril" },
-  "keywords": ["adr", "architecture", "decision-records", "madr", "code-review", "governance"]
+  "author": {
+    "name": "Bryce Baril"
+  },
+  "keywords": [
+    "adr",
+    "architecture",
+    "decision-records",
+    "madr",
+    "code-review",
+    "governance"
+  ],
+  "repository": "https://github.com/nodesource/ai-adr",
+  "homepage": "https://github.com/nodesource/ai-adr"
 }

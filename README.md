@@ -14,6 +14,14 @@ query, propose to and review against.
   the same on every machine and in CI.
 - **CI templates**: validation and a merge gate for the ADR repo; a "governing ADRs"
   comment and an optional agent review for code repos.
+- **Decision packs**: ready-made sets of ADRs (for example the decisions every
+  production Node.js team must make, from sourcerer's checklist) that a team adopts as
+  proposals, in JSON-ADR, the interchange format the adrs tool also reads and writes.
+- **Agent instruction files**: a generated block keeps the governing decisions in each
+  repository's AGENTS.md / CLAUDE.md, which agents load in every session.
+
+ADRs can also live inside a single repository (`docs/decisions`, no shared repository);
+the same skills work there, and alongside MADR files written by other tools.
 
 ```
  code repo A ─┐  .adr.json → { "repo": "git@github.com:acme/architecture-decisions.git" }
@@ -36,6 +44,8 @@ query, propose to and review against.
 | `adr-lifecycle` | Accept, reject, deprecate, supersede, address PR feedback, fix collisions | Status changes and edits through branches and PRs. Acceptance stays a human decision |
 | `adr-review` | Any code or PR review | Checks the diff against accepted ADRs' Confirmation rules. Reports violations with `file:line`, plus undocumented decisions |
 | `adr-review-proposal` | Reviewing an ADR PR | Checks quality, enforceability, scope and conflicts with existing decisions. Never approves |
+| `adr-import` | "Adopt the production-readiness decisions"; "import this pack"; "share our ADRs" | Imports decision-pack entries as proposals, checks adopted ADRs against later pack versions, exports packs |
+| `adr-reconcile` | "Sync CLAUDE.md with our ADRs"; after decisions change | Keeps the generated decisions block current, and flags hand-written rules that are undocumented decisions or contradict an ADR |
 
 `adr-review` returns a self-contained "ADR compliance" section, so it can run alone
 (`/adr:adr-review origin/main`), inside a broader review, or in CI.
@@ -45,7 +55,7 @@ query, propose to and review against.
 **1. Install the plugin** (each teammate, or pre-configure it per repo; see step 3):
 
 ```
-/plugin marketplace add YOUR-ORG/ai-adr
+/plugin marketplace add nodesource/ai-adr
 /plugin install adr@ai-adr
 ```
 
@@ -68,14 +78,19 @@ or run:
 adrctl connect git@github.com:YOUR-ORG/architecture-decisions.git   # writes .adr.json
 ```
 
-Commit `.adr.json`, and append [`AGENTS-snippet.md`](plugins/adr/templates/code-repo/AGENTS-snippet.md)
-to the repo's `CLAUDE.md` or `AGENTS.md`. To enable the plugin for everyone working in
-the repo, add this to `.claude/settings.json`:
+Commit `.adr.json`, then put the governing decisions where every agent sees them:
+
+```sh
+adrctl agents          # writes a generated block into AGENTS.md and/or CLAUDE.md
+```
+
+To enable the plugin for everyone working in the repo, add this to
+`.claude/settings.json`:
 
 ```json
 {
   "extraKnownMarketplaces": {
-    "ai-adr": { "source": { "source": "github", "repo": "YOUR-ORG/ai-adr" } }
+    "ai-adr": { "source": { "source": "github", "repo": "nodesource/ai-adr" } }
   },
   "enabledPlugins": { "adr@ai-adr": true }
 }
@@ -91,6 +106,8 @@ the repo, add this to `.claude/settings.json`:
 | "Address the review comments on the Kafka ADR" | `adr-lifecycle` reads the PR comments, edits the proposal's worktree, and pushes |
 | "The architecture group accepted ADR-0042" | Sets `accepted`, records the decision makers, validates strictly, and pushes. A person merges |
 | "Review this branch against our ADRs" | `adr-review` reports violations, clarifications and undocumented decisions |
+| "Which production-readiness decisions haven't we made yet?" | `adr-import` lists the pack's entries, imports the ones you pick as proposals, and helps fill them in |
+| "Our CLAUDE.md says to use yarn; is that still right?" | `adr-reconcile` checks it against the ADRs and refreshes the generated block |
 
 ## How collaboration works
 
@@ -117,7 +134,7 @@ the repo, add this to `.claude/settings.json`:
 | ADR repo | [`adr-validate.yml`](plugins/adr/templates/adr-repo/.github/workflows/adr-validate.yml) | `adrctl validate --strict`, plus a "decision reached" merge gate |
 | ADR repo | [`adr-index.yml`](plugins/adr/templates/adr-repo/.github/workflows/adr-index.yml) | Regenerates the index on `main` |
 | ADR repo | [`adr-agent-review.yml`](plugins/adr/templates/adr-repo/.github/workflows/adr-agent-review.yml) | Optional: Claude runs `adr-review-proposal` on ADR PRs |
-| Code repos | [`adr-check.yml`](plugins/adr/templates/code-repo/.github/workflows/adr-check.yml) | Deterministic "ADRs governing this change" PR comment, plus an optional Claude `adr-review` |
+| Code repos | [`adr-check.yml`](plugins/adr/templates/code-repo/.github/workflows/adr-check.yml) | Deterministic "ADRs governing this change" PR comment, a warning when the AGENTS.md/CLAUDE.md decisions block is stale, plus an optional Claude `adr-review` |
 
 The code-repo workflow checks out the ADR repo next to the code and uses its vendored
 `tools/adrctl.mjs`, so CI needs no plugin install and no `npm install` for the deterministic part.
@@ -130,14 +147,38 @@ needs Node.js 20+ and `git` (plus `gh` to open pull requests). Inside the plugin
 call `node "${CLAUDE_PLUGIN_ROOT}/scripts/adrctl.mjs"`. Elsewhere:
 
 ```sh
-npx github:YOUR-ORG/ai-adr --help                       # run without installing
-npm install -g github:YOUR-ORG/ai-adr && adrctl --help  # or install the `adrctl` command
+npx github:nodesource/ai-adr --help                       # run without installing
+npm install -g github:nodesource/ai-adr && adrctl --help  # or install the `adrctl` command
 ```
 
 Commands: `where`, `sync`, `list`, `show`, `search`, `relevant`, `pending`, `new`,
 `submit`, `status`, `worktree`, `checkout`, `validate`, `index`, `renumber`, `cleanup`,
-`connect`, `init`. The format, scoping rules, lifecycle and configuration are documented in
+`connect`, `init`, `import`, `export`, `detect`, `agents`. The format, scoping rules, lifecycle and configuration are documented in
 [`plugins/adr/reference/conventions.md`](plugins/adr/reference/conventions.md).
+
+## Decision packs and other ADR tools
+
+A decision pack is a JSON-ADR v1 document: the interchange format of
+[adrs](https://github.com/joshrotenberg/adrs), the only ADR format with both an
+importer and an exporter in the wild. `adrctl import <file | dir | git URL>` adopts
+entries as `proposed` ADRs (with provenance, so re-importing skips them and
+`import --check` reports upstream changes); `adrctl export` writes a repository's ADRs
+as a pack. Details: "Decision packs" in the conventions reference.
+
+Tested against adrs 0.12.1 itself:
+
+- adrs imports adrctl's export, and reads the MADR files adrctl writes. adrctl writes
+  the `number` front matter adrs needs; without it adrs silently skips a MADR file.
+- adrs's `import json` keeps only context, decision and consequences, and accepts
+  consequences only as a string, which its own schema forbids: `adrctl export
+  --adrs-compat` writes that form. To bring a pack into an adrs repository with its
+  options and Confirmation rules, use `adrctl import`, which writes into the directory
+  adrs uses (`.adr-dir` / `adrs.toml`).
+- adrctl imports adrs's exports as they are (a string `consequences`, capitalized
+  statuses).
+
+`adrctl detect` reports what a repository already uses (adrctl, adrs, adr-tools,
+log4brains, plain MADR) so setup can respect it.
 
 ## Other agents
 
@@ -215,7 +256,7 @@ Layout:
 .claude-plugin/marketplace.json     marketplace "ai-adr"
 plugins/adr/
   .claude-plugin/plugin.json        plugin "adr"
-  skills/<skill>/SKILL.md           six skills
+  skills/<skill>/SKILL.md           eight skills
   scripts/adrctl.mjs                the bundled CLI (generated; also the npm `bin`)
   reference/conventions.md          format, scoping, lifecycle, config
   templates/adr-repo/               scaffold used by `adrctl init`
@@ -223,6 +264,9 @@ plugins/adr/
 src/                                TypeScript sources of adrctl
   cli.ts, commands/*.ts             argument parsing and commands
   store.ts, adr.ts, frontmatter.ts  configuration, git store, ADR model, YAML subset
-tests/adrctl.test.ts                node:test suite
+  jsonadr.ts, packs.ts              JSON-ADR conversion, pack sources
+tests/adrctl.test.ts                node:test suite: core commands and team workflows
+tests/interop.test.ts               JSON-ADR, packs, detect, agents (ADRS_BIN=... runs real adrs)
+tests/fixtures/                     the JSON-ADR v1 schema, from adrs
 scripts/build.mjs                   esbuild bundling
 ```

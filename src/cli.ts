@@ -3,6 +3,8 @@
 import { DEFAULT_BRANCH, DEFAULT_DIR, STATUSES, VERSION } from "./adr.ts";
 import type { Args } from "./args.ts";
 import { cmdCheckout, cmdNew, cmdRenumber, cmdStatus, cmdSubmit, cmdWorktree } from "./commands/authoring.ts";
+import { cmdAgents } from "./commands/agents.ts";
+import { cmdDetect, cmdExport, cmdImport } from "./commands/interop.ts";
 import { cmdList, cmdPending, cmdRelevant, cmdSearch, cmdShow, cmdSync, cmdWhere } from "./commands/query.ts";
 import { cmdCleanup, cmdConnect, cmdIndex, cmdInit, cmdValidate } from "./commands/repo.ts";
 import { AdrError } from "./util.ts";
@@ -189,6 +191,59 @@ const COMMANDS: CommandSpec[] = [
     ],
   },
   { name: "pending", help: "list in-flight ADR proposals (unmerged adr/* branches)", run: cmdPending },
+  {
+    name: "import",
+    help: "adopt ADRs from a decision pack (JSON-ADR) as proposals, or check imported ones against it",
+    run: cmdImport,
+    positionals: [
+      { key: "source", name: "SOURCE", arity: "one", help: "JSON-ADR file, directory or repository containing one, or git URL" },
+    ],
+    options: [
+      { flag: "select", key: "select", kind: "list", metavar: "ENTRIES", help: "entries to import: number, title, or source id (comma-separated)" },
+      { flag: "list", key: "list", kind: "boolean", help: "show the pack's entries and which are already imported" },
+      { flag: "check", key: "check", kind: "boolean", help: "report imported ADRs the pack has changed or dropped (exit 1)" },
+      { flag: "dry-run", key: "dryRun", kind: "boolean", help: "print the ADRs that would be created, write nothing" },
+      { flag: "pack-path", key: "packPath", kind: "string", metavar: "PATH", help: "pack file inside the directory or repository (default pack.json or adr-pack/pack.json)" },
+      { flag: "ref", key: "ref", kind: "string", metavar: "REF", help: "branch, tag or commit of a git source (default: its default branch)" },
+      { flag: "no-worktree", key: "noWorktree", kind: "boolean", help: "write into the store directly, no branch (not for the shared cache)" },
+    ],
+  },
+  {
+    name: "export",
+    help: "write ADRs as JSON-ADR v1 (the adrs interchange format; also the decision-pack format)",
+    run: cmdExport,
+    positionals: [{ key: "ids", name: "ID", arity: "many", help: "ADRs to export (default: all)" }],
+    options: [
+      { flag: "status", key: "status", kind: "list", metavar: "STATUS", help: "only ADRs with these statuses" },
+      { flag: "output", key: "output", kind: "string", metavar: "FILE", help: "write to FILE instead of standard output" },
+      { flag: "base-url", key: "baseUrl", kind: "string", metavar: "URL", help: "set each source_uri to URL/<file name>" },
+      { flag: "name", key: "repoName", kind: "string", metavar: "NAME", help: "repository (pack) name to record" },
+      { flag: "format", key: "format", kind: "string", metavar: "FORMAT", choices: ["json-adr"], help: "json-adr (the only format)" },
+      {
+        flag: "adrs-compat",
+        key: "adrsCompat",
+        kind: "boolean",
+        help: "write consequences as one string, the only form `adrs import json` (0.12) accepts; not schema-valid",
+      },
+    ],
+  },
+  {
+    name: "detect",
+    help: "report the ADR tooling and conventions a repository already uses",
+    run: cmdDetect,
+  },
+  {
+    name: "agents",
+    help: "keep the governing ADRs in AGENTS.md / CLAUDE.md as a generated block",
+    run: cmdAgents,
+    options: [
+      { flag: "file", key: "file", kind: "list", metavar: "FILE", help: "instruction file(s) to update (default: existing AGENTS.md and CLAUDE.md)" },
+      { flag: "check", key: "check", kind: "boolean", help: "exit 1 if a block is out of date, write nothing" },
+      { flag: "nested", key: "nested", kind: "boolean", help: "put path-scoped ADRs in instruction files in the directories they govern" },
+      { flag: "max", key: "max", kind: "int", metavar: "N", help: `most decisions listed per file (default 30)` },
+      { flag: "no-global", key: "noGlobal", kind: "boolean", help: "omit organisation-wide ADRs" },
+    ],
+  },
   {
     name: "cleanup",
     help: "remove worktrees for merged proposals",

@@ -1,6 +1,6 @@
 ---
 name: adr-setup
-description: Set up shared Architecture Decision Records (ADRs) for a team. Creates the shared ADR git repository, connects a code repository to it with .adr.json, adds agent instructions and CI checks, and onboards teammates. Use when the user asks to set up, initialise, bootstrap, connect or configure ADRs, an ADR repository or decision records for a repo or team, or when another adr skill reports that no ADR repository is configured.
+description: Set up Architecture Decision Records (ADRs) for a team or a repository. Detects existing ADR tooling, then either creates a shared ADR git repository and connects code repositories to it with .adr.json, or sets up ADRs kept inside one repository. Adds the generated decisions block to AGENTS.md/CLAUDE.md, CI checks, and onboards teammates. Use when the user asks to set up, initialise, bootstrap, connect or configure ADRs, an ADR repository or decision records for a repo or team, or when another adr skill reports that no ADR repository is configured.
 argument-hint: "[init <dir> | connect <git-url>]"
 ---
 
@@ -17,15 +17,23 @@ this file.
 
 ## 1. Find out where things stand
 
-Run `adrctl where --check --json` in the current repository and tell the user what it
-found: the mode (`shared-cache`, `shared-path` or `local`), the ADR repo, and how many
-ADRs exist. Then pick the path that fits:
+Run `adrctl detect --json` and `adrctl where --check --json` in the current repository
+and tell the user what they found: ADR tooling and directories already in use (adrctl,
+adrs, adr-tools, log4brains, plain MADR files), the mode adrctl would use, and how many
+ADRs exist.
+
+**Respect what is there.** If the repository already uses another tool, keep it: adrctl
+reads its directory (`.adr-dir`, `adrs.toml`) and its MADR files, and the other adr
+skills work alongside. Never migrate ADRs to another format or tool unless the user asks.
+
+If nothing exists, ask one question: **should decisions be shared across several
+repositories, or kept in this one?** Then pick the path:
 
 | Situation | Path |
 | --- | --- |
-| The team has no ADR repository yet | A, then B for each code repo |
-| An ADR repository exists; this code repo is not connected | B |
-| The team wants ADRs inside this one repository only | C |
+| Shared across repos, and the team has no ADR repository yet | A, then B for each code repo |
+| Shared across repos; an ADR repository exists, this repo is not connected | B |
+| This repository only | C |
 | Already connected | Confirm with the user, then offer B4-B5 if they are missing |
 
 If it is unclear whether the team already has an ADR repository, ask. Do not create a
@@ -59,34 +67,43 @@ second one.
 2. Run `adrctl relevant` and show the user which decisions already apply to this repo.
 3. Commit `.adr.json` with the user's agreement. It is how teammates' agents find the
    ADRs.
-4. Agent instructions: append `${CLAUDE_PLUGIN_ROOT}/templates/code-repo/AGENTS-snippet.md`
-   to the repo's `AGENTS.md` or `CLAUDE.md`, creating the file if neither exists.
-   Show the diff first.
+4. Agent instructions: run `adrctl agents` to write the generated decisions block into
+   the repository's `AGENTS.md` and/or `CLAUDE.md` (`--file <name>` creates one if
+   neither exists; ask which the team uses). Show the diff first. The adr-reconcile
+   skill keeps it current and checks hand-written rules against the ADRs. For agents
+   without adrctl, `${CLAUDE_PLUGIN_ROOT}/templates/code-repo/AGENTS-snippet.md` is a
+   static alternative.
 5. CI (optional, ask): copy
    `${CLAUDE_PLUGIN_ROOT}/templates/code-repo/.github/workflows/adr-check.yml` into the
-   repo, and set `ADR_REPO` and the marketplace URL. Explain the secrets it needs:
-   `ADR_REPO_TOKEN` if the ADR repo is private, and `ANTHROPIC_API_KEY` for the optional
-   agent review job.
+   repo, and set `ADR_REPO`. Explain the secrets it needs: `ADR_REPO_TOKEN` if the ADR
+   repo is private, and `ANTHROPIC_API_KEY` for the optional agent review job. It also
+   warns when the decisions block in AGENTS.md/CLAUDE.md is out of date.
 
 ## C. ADRs inside this repository only
 
-Write `.adr.json` containing `{"dir": "docs/adr"}`, or another directory the user
-chooses. Create the first ADR with the adr-author skill (`adrctl new` writes into the
-working tree, with no separate branch). Use `adrctl validate` in CI. The index workflow
-from `templates/adr-repo/.github/workflows/` can be adapted.
+No tool is required: ADRs are MADR 4 files in `docs/decisions` (MADR's own convention),
+readable by Backstage, Structurizr and adrs as well as adrctl. Write `.adr.json`
+containing `{"dir": "docs/decisions"}` (or the directory the user prefers) so every
+agent finds them. Create the first ADRs with the adr-author skill (`adrctl new` writes
+into the working tree, with no separate branch), or seed them from a decision pack with
+the adr-import skill. Add the decisions block (B4). Use `adrctl validate` in CI; the
+index workflow from `templates/adr-repo/.github/workflows/` can be adapted.
+
+If the team prefers a dedicated CLI for local ADRs, adrs (`cargo install adrs`, or its
+release binaries) is maintained and reads the same files; the adr skills keep working.
 
 ## Onboard teammates
 
 Give the user these snippets to share:
 
-- Install the plugin: `/plugin marketplace add <org>/ai-adr`, then
+- Install the plugin: `/plugin marketplace add nodesource/ai-adr`, then
   `/plugin install adr@ai-adr`.
 - Or pre-configure the plugin for everyone in the code repo's `.claude/settings.json`:
 
 ```json
 {
   "extraKnownMarketplaces": {
-    "ai-adr": { "source": { "source": "github", "repo": "<org>/ai-adr" } }
+    "ai-adr": { "source": { "source": "github", "repo": "nodesource/ai-adr" } }
   },
   "enabledPlugins": { "adr@ai-adr": true }
 }

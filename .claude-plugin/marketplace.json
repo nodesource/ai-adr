@@ -1,6 +1,9 @@
 {
   "name": "ai-adr",
-  "owner": { "name": "Bryce Baril" },
+  "owner": {
+    "name": "NodeSource",
+    "url": "https://github.com/nodesource"
+  },
   "metadata": {
     "description": "Agent skills for building, sharing and enforcing Architecture Decision Records as a team."
   },

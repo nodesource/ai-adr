@@ -11,6 +11,9 @@ Reference for the `adr` skills. Read the section you need. You do not need the w
 - Writing good Confirmation rules
 - Statuses and lifecycle
 - Team workflow and collaboration
+- Decision packs (import and export)
+- Agent instruction files (AGENTS.md / CLAUDE.md)
+- Working with other ADR tools
 - Configuration
 
 ## Running adrctl
@@ -48,12 +51,21 @@ Global options go before or after the command: `-C DIR` (run as if in DIR), `--j
 | `cleanup [--dry-run]` | Remove worktrees of merged proposals (never unpushed or uncommitted work) |
 | `connect GIT_URL` | Write `.adr.json` in a code repo |
 | `init [DIR]` | Scaffold a new shared ADR repo |
+| `import SOURCE [--select E] [--list] [--check] [--dry-run]` | Adopt entries of a decision pack as proposals; `--check` reports pack drift |
+| `export [ID...] [--output F] [--status S] [--base-url URL] [--adrs-compat]` | Write ADRs as JSON-ADR v1 (also the pack format) |
+| `detect` | Report the ADR tooling and conventions a repository already uses |
+| `agents [--file F] [--check] [--nested]` | Keep the governing ADRs in AGENTS.md / CLAUDE.md as a generated block |
 
 ## File format
 
 One decision per file: `<dir>/NNNN-lowercase-title.md` (for example
 `decisions/0042-use-kafka-for-domain-events.md`). The ADR id is `ADR-0042`. Numbers are
 allocated by `adrctl new` and never reused.
+
+`<dir>` is `decisions/` in a shared ADR repository. In a code repository that keeps its
+own ADRs it is, in order: `dir` in `.adr.json`, the directory named by adr-tools'
+`.adr-dir` or adrs' `adrs.toml`, an existing `docs/decisions`, `docs/adr`, `doc/adr`,
+`decisions` or `adr`, else MADR's own convention, `docs/decisions`.
 
 The body follows [MADR 4](https://adr.github.io/madr/):
 
@@ -78,6 +90,7 @@ guidance comments (`<!-- ... -->`) before a decision is accepted.
 
 ```yaml
 ---
+number: 42                    # must match the file name; adrs skips files without it
 status: proposed              # proposed | accepted | rejected | deprecated | superseded
 date: 2026-10-07              # date of the last status change
 decision-makers: [alice, platform-team]
@@ -90,11 +103,16 @@ supersedes: [ADR-0007]
 superseded-by:                # ADR id, set only when status is superseded
 related: [ADR-0012]
 review-by: 2027-10-01         # optional: revisit date; validate warns once it passes
+source: https://...           # set by `adrctl import`: the pack entry this came from
+source-pack: acme/baseline    # set by `adrctl import`: the pack's name
+source-hash: 3f2a9c1b7e44     # set by `adrctl import`: fingerprint for `import --check`
 ---
 ```
 
 Only flat keys, scalars and lists are supported (inline `[a, b]` or `- item` lines).
-Quote globs that start with `*`.
+Quote globs that start with `*`. The comments above are documentation only: keep real
+front matter free of inline comments, because Structurizr's MADR importer reads
+`status:` and `date:` line by line and would take a comment as part of the value.
 
 ## Scoping: repos, paths, tags
 
@@ -185,6 +203,61 @@ that supersedes it.
 
 Status changes to existing ADRs (deprecate, supersede, reject a stale proposal) use
 the same flow: `status` creates an `adr/update-NNNN-<status>` worktree, then `submit`.
+
+## Decision packs (import and export)
+
+A **decision pack** is a set of ADRs a team can adopt: decisions every team of a kind
+must make (for example the `decision-record` items of the sourcerer production-readiness
+checklist), or a platform team's defaults. A pack is a JSON-ADR v1 document, the
+interchange format of [adrs](https://github.com/joshrotenberg/adrs), so one file serves
+adrctl, adrs and anything else that reads the format.
+
+- **Where packs live:** any JSON-ADR file, a directory or repository containing
+  `pack.json` or `adr-pack/pack.json`, or a git URL (`--ref` picks a branch, tag or
+  commit; `--pack-path` a file inside it). `adrctl import SOURCE --list` shows the
+  entries and which are already adopted.
+- **Importing adopts nothing by itself.** Every imported entry becomes a `proposed` ADR
+  with the next free number, through the usual worktree, branch and PR when the ADR
+  repository is shared. Open questions arrive with their options and checkable
+  Confirmation rules; the team writes the decision. Decision makers are never copied
+  from the pack.
+- **Provenance:** `source`, `source-pack` and `source-hash` record where an ADR came from.
+  Importing again skips entries already adopted, including ones still pending on an
+  unmerged proposal branch.
+- **Upstream changes:** `adrctl import SOURCE --check` compares adopted ADRs with the
+  pack and exits 1 when an entry changed or disappeared. Update an undecided proposal;
+  for an accepted decision, decide whether the change warrants a superseding ADR.
+- **Making a pack:** `adrctl export --output pack.json --name <org>/<name>` writes the
+  repository's ADRs (filter with `--status` or ADR ids). `repos`/`paths` travel in a
+  `Scope` custom section, since JSON-ADR has no field for them.
+
+## Agent instruction files (AGENTS.md / CLAUDE.md)
+
+Agents load their instruction files in every session, but run skills only when they
+think to. `adrctl agents` writes the accepted ADRs that govern the repository into a
+generated block there, one line each: the title, the first Confirmation rule, a link to
+the full ADR, and the paths it applies to.
+
+- It updates the AGENTS.md and/or CLAUDE.md that exist (or `--file NAME`). Text outside
+  the `<!-- adrctl:decisions:start/end -->` markers is never touched, and a damaged
+  block is reported, not guessed at.
+- `--nested` puts path-scoped ADRs into instruction files in the directories they
+  govern (`src/db/CLAUDE.md` for `src/db/**`), where agents see them when they work there.
+- `--check` exits 1 when a block is stale; the code-repo CI template runs it as a warning.
+- The reverse direction, rules written by hand in the instruction file that should be
+  decisions, needs judgment: the `adr-reconcile` skill handles it.
+
+## Working with other ADR tools
+
+| Tool | What adrctl does |
+| --- | --- |
+| MADR 4 (no tool) | Native format. Front matter stays plain `key: value` lines. |
+| adrs | Reads `.adr-dir` / `adrs.toml` for the directory. Writes `number` into front matter, without which adrs skips a MADR file. `adrs import json` (0.12) keeps only context, decision and consequences, and accepts consequences only as a string (`adrctl export --adrs-compat`); importing a pack with `adrctl import` keeps options and Confirmation rules, in files adrs still reads. |
+| adr-tools | Reads `.adr-dir`. Its Nygard files have no front matter; adrctl lists them but writes MADR, so prefer `adr new` there and fill it in by hand. |
+| log4brains | Detected (`.log4brains.yml`). It names files by date and keeps metadata in bullets, which adrctl does not write; use `log4brains adr new` there. |
+| Backstage, Structurizr | Read `NNNN-*.md` MADR files with front matter, which is what adrctl writes. |
+
+`adrctl detect` reports which of these a repository uses.
 
 ## Configuration
 

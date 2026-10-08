@@ -1,116 +1,35 @@
 // Tests for adrctl. Unit tests import the TypeScript sources directly; workflow tests
 // drive the bundled CLI (plugins/adr/scripts/adrctl.mjs) against real git repositories,
 // including agents on separate machines sharing one ADR repository through a bare remote.
+// Interop (JSON-ADR, packs, detect, agents) is covered in interop.test.ts.
 //
-// Git runs hermetically: an empty global config, no system config and a fixed identity,
-// like a fresh CI runner. Run with `npm test` (builds first). Needs Node >= 22.18.
+// Run with `npm test` (builds first). Needs Node >= 22.18.
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { after, afterEach, beforeEach, describe, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, test } from "node:test";
 import { cleanTitle, loadAdrs } from "../src/adr.ts";
 import { parse } from "../src/cli.ts";
 import { inlineList, parseFrontMatter, setFrontMatter, splitFrontMatter } from "../src/frontmatter.ts";
 import { globProblem, pathMatches, repoMatches } from "../src/glob.ts";
 import { AdrError, lines, parseId, slugify, which } from "../src/util.ts";
 import { validateAdrs } from "../src/validate.ts";
-
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const BUNDLE = path.join(ROOT, "plugins", "adr", "scripts", "adrctl.mjs");
-const TEMPLATES = path.join(ROOT, "plugins", "adr", "templates");
-
-const GIT_HOME = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "adrctl-githome-")));
-fs.writeFileSync(path.join(GIT_HOME, "gitconfig"), "");
-const BASE_ENV: NodeJS.ProcessEnv = { ...process.env };
-for (const k of Object.keys(BASE_ENV)) if (k.startsWith("ADRCTL_") || k.startsWith("GIT_")) delete BASE_ENV[k];
-Object.assign(BASE_ENV, {
-  GIT_CONFIG_GLOBAL: path.join(GIT_HOME, "gitconfig"),
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_AUTHOR_NAME: "Test",
-  GIT_AUTHOR_EMAIL: "t@example.com",
-  GIT_COMMITTER_NAME: "Test",
-  GIT_COMMITTER_EMAIL: "t@example.com",
-  ADRCTL_CONFIG: path.join(GIT_HOME, "no-user-config.json"),
-});
-after(() => fs.rmSync(GIT_HOME, { recursive: true, force: true }));
-
-const GOOD_BODY = (title: string): string => `
-# ${title}
-
-## Context and Problem Statement
-
-We need to decide this.
-
-## Considered Options
-
-* A
-* B
-
-## Decision Outcome
-
-Chosen option: "A", because it is better.
-
-### Consequences
-
-* Good, because it works.
-
-### Confirmation
-
-* All code under src/db uses the repository layer.
-`;
-
-const ACCEPTED = "status: accepted\ndate: 2026-01-01\ndecision-makers: [x]";
-const adrText = (title: string, fm: string): string => `---\n${fm}\n---\n${GOOD_BODY(title)}`;
-
-function git(args: string[], cwd: string, env: NodeJS.ProcessEnv = BASE_ENV): string {
-  const r = spawnSync("git", args, { cwd, encoding: "utf8", env });
-  if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed in ${cwd}: ${r.stderr}`);
-  return r.stdout.trim();
-}
-
-function frontMatter(file: string): Record<string, unknown> {
-  const { lines: fm } = splitFrontMatter(fs.readFileSync(file, "utf8"));
-  return parseFrontMatter(fm ?? []).data;
-}
-
-/** The `run: |` script of a named step in a workflow template. */
-function workflowScript(file: string, step: string, dir = "decisions"): string {
-  const ls = fs.readFileSync(file, "utf8").split(/\r?\n/);
-  const at = ls.findIndex((l) => l.includes(`name: ${step}`));
-  assert.ok(at >= 0, `step '${step}' not found in ${file}`);
-  const runAt = ls.findIndex((l, i) => i > at && /^\s+run: \|\s*$/.test(l));
-  const indent = ls[runAt]!.search(/\S/);
-  const body: string[] = [];
-  for (const l of ls.slice(runAt + 1)) {
-    if (l.trim() && l.search(/\S/) <= indent) break;
-    body.push(l.slice(indent + 2));
-  }
-  return body.join("\n").split("{{dir}}").join(dir);
-}
-
-/**
- * A bash >= 4.4 (the workflows use `mapfile -d`, as on GitHub's Ubuntu runners), or null
- * (then the workflow-script tests are skipped, e.g. on macOS's bash 3.2).
- */
-function bashPath(): string | null {
-  let cand = "/bin/bash";
-  if (process.platform === "win32") {
-    const exec = spawnSync("git", ["--exec-path"], { encoding: "utf8" }).stdout.trim(); // .../mingw64/libexec/git-core
-    cand = path.resolve(exec, "..", "..", "..", "bin", "bash.exe");
-  }
-  if (!exists(cand)) return null;
-  const v = spawnSync(cand, ["-c", 'echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"'], { encoding: "utf8" }).stdout.trim().split(" ");
-  const [major, minor] = v.map(Number);
-  return major! > 4 || (major === 4 && minor! >= 4) ? cand : null;
-}
-
-function exists(p: string): boolean {
-  return fs.existsSync(p);
-}
+import {
+  ACCEPTED,
+  adrText,
+  BASE_ENV,
+  bashPath,
+  BUNDLE,
+  exists,
+  frontMatter,
+  git,
+  GOOD_BODY,
+  TEMPLATES,
+  workflowScript,
+} from "./helpers.ts";
 
 // ---------------------------------------------------------------------------
 // unit tests
@@ -921,7 +840,8 @@ describe("team workflow", () => {
   test("CRLF files keep their line endings when edited", () => {
     const repo = localRepo({}, '{"dir": "decisions"}');
     const one = jsn(["new", "Windows decision"], { cwd: repo });
-    fs.writeFileSync(one.file, fs.readFileSync(one.file, "utf8").replace(/\n/g, "\r\n"));
+    const withComment = fs.readFileSync(one.file, "utf8").replace("status: proposed", "status: proposed  # proposed | accepted");
+    fs.writeFileSync(one.file, withComment.replace(/\n/g, "\r\n"));
     jsn(["status", "1", "rejected"], { cwd: repo });
     const text = fs.readFileSync(one.file, "utf8");
     assert.ok(text.includes("status: rejected  # proposed"), "inline comment kept");

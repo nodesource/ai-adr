@@ -2,11 +2,15 @@ import * as path from "node:path";
 import { parseFrontMatter, splitFrontMatter, type FrontMatter } from "./frontmatter.ts";
 import { AdrError, baseName, fmtId, listMarkdown, parseId, readText } from "./util.ts";
 
-export const VERSION = "0.2.0";
+export const VERSION = "0.3.0";
 export const CONFIG_NAME = ".adr.json";
 export const DEFAULT_BRANCH = "main";
+/** ADR directory of a shared ADR repository (the layout `adrctl init` creates). */
 export const DEFAULT_DIR = "decisions";
-export const FALLBACK_DIRS = ["decisions", "docs/adr", "docs/decisions", "doc/adr", "adr"] as const;
+/** ADR directory for ADRs kept inside a code repository: MADR's own convention. */
+export const LOCAL_DEFAULT_DIR = "docs/decisions";
+/** Where existing ADRs are looked for in a repository with no configuration. */
+export const FALLBACK_DIRS = ["docs/decisions", "docs/adr", "doc/adr", "decisions", "adr"] as const;
 
 export const STATUSES = ["proposed", "accepted", "rejected", "deprecated", "superseded"] as const;
 export const LIST_FIELDS = [
@@ -19,7 +23,20 @@ export const LIST_FIELDS = [
   "supersedes",
   "related",
 ] as const;
-export const KNOWN_FIELDS: ReadonlySet<string> = new Set([...LIST_FIELDS, "status", "date", "superseded-by", "review-by"]);
+export const KNOWN_FIELDS: ReadonlySet<string> = new Set([
+  ...LIST_FIELDS,
+  "status",
+  "date",
+  "superseded-by",
+  "review-by",
+  // `number` is required by adrs (it skips MADR files without it); `title` is written by adrs too.
+  "number",
+  "title",
+  // Provenance of an ADR imported from a decision pack (see `adrctl import`).
+  "source",
+  "source-pack",
+  "source-hash",
+]);
 export const REQUIRED_SECTIONS = ["Context and Problem Statement", "Decision Outcome"] as const;
 
 export const FILENAME_RE = /^(\d{4,})-([a-z0-9][a-z0-9-]*)\.md$/;
@@ -189,6 +206,33 @@ export function parseSections(body: string, number?: number): { title: string; s
   close3();
   if (h2 !== null) sections.set(h2, buf2.join("\n").trim());
   return { title: cleanTitle(title, number), sections };
+}
+
+/** The '##' headings of an ADR body, in order (outside code fences). */
+export function h2Headings(body: string): string[] {
+  const out: string[] = [];
+  let inCode = false;
+  for (const line of body.split("\n")) {
+    if (line.trimStart().startsWith("```")) inCode = !inCode;
+    else if (!inCode && line.startsWith("## ")) out.push(line.slice(3).trim());
+  }
+  return out;
+}
+
+/** Split a section's text into its '###' subsections, in order. */
+export function h3Subsections(text: string): { heading: string; body: string }[] {
+  const out: { heading: string; body: string }[] = [];
+  let current: { heading: string; lines: string[] } | null = null;
+  for (const line of text.split("\n")) {
+    if (line.startsWith("### ")) {
+      if (current) out.push({ heading: current.heading, body: current.lines.join("\n").trim() });
+      current = { heading: line.slice(4).trim(), lines: [] };
+    } else if (current) {
+      current.lines.push(line);
+    }
+  }
+  if (current) out.push({ heading: current.heading, body: current.lines.join("\n").trim() });
+  return out;
 }
 
 export function parseAdr(text: string, filePath: string, number: number, slug: string): Adr {

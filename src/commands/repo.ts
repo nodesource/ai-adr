@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CONFIG_NAME, DEFAULT_BRANCH, DEFAULT_DIR, INDEX_END, INDEX_START, loadAdrs, type Adr } from "../adr.ts";
 import { emit, type Args } from "../args.ts";
+import { sameText, upsertBlock } from "../blocks.ts";
 import { branchMerged, isClean, listWorktrees, removeWorktree, requireAdrs, resolveStore, sync } from "../store.ts";
 import { validateAdrs } from "../validate.ts";
 import {
@@ -78,10 +79,6 @@ export function buildIndex(adrs: readonly Adr[], linkPrefix = ""): string {
   return rows.join("\n");
 }
 
-function countOf(haystack: string, needle: string): number {
-  return haystack.split(needle).length - 1;
-}
-
 export function cmdIndex(args: Args): number {
   const store = resolveStore(args);
   if (store.mode === "shared-cache") {
@@ -96,24 +93,12 @@ export function cmdIndex(args: Args): number {
   const rel = path.relative(path.dirname(target), store.adrDir).split(path.sep).join("/");
   const block = `${INDEX_START}\n${buildIndex(adrs, rel)}\n${INDEX_END}`;
   const original = isFile(target) ? readText(target) : "";
-  const starts = countOf(original, INDEX_START);
-  const ends = countOf(original, INDEX_END);
-  let updated: string;
-  if (starts === 1 && ends === 1 && original.indexOf(INDEX_START) < original.indexOf(INDEX_END)) {
-    const start = original.indexOf(INDEX_START);
-    const end = original.indexOf(INDEX_END);
-    updated = original.slice(0, start) + block + original.slice(end + INDEX_END.length);
-  } else if (starts === 0 && ends === 0) {
-    updated = original ? original.replace(/\n+$/, "") + "\n\n## Index\n\n" + block + "\n" : `# Architecture Decision Records\n\n${block}\n`;
-  } else {
-    // Never guess where the generated block ends: that could delete hand-written text.
-    throw new AdrError(
-      `${target} has ${starts} '${INDEX_START}' and ${ends} '${INDEX_END}' marker(s); ` +
-        "restore exactly one pair (start before end) and run `adrctl index` again",
-    );
-  }
-  const norm = (s: string): string => replaceAllLiteral(s, "\r\n", "\n");
-  if (norm(updated) === norm(original)) {
+  const updated = upsertBlock(original, block, { start: INDEX_START, end: INDEX_END }, {
+    file: target,
+    heading: "## Index",
+    newFile: "# Architecture Decision Records\n\n",
+  });
+  if (sameText(updated, original)) {
     emit(args, { file: target, changed: false }, () => out(`${target} is up to date`));
     return 0;
   }

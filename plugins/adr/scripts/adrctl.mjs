@@ -446,11 +446,12 @@ function setFrontMatter(text, updates) {
 }
 
 // src/adr.ts
-var VERSION = "0.2.0";
+var VERSION = "0.3.0";
 var CONFIG_NAME = ".adr.json";
 var DEFAULT_BRANCH = "main";
 var DEFAULT_DIR = "decisions";
-var FALLBACK_DIRS = ["decisions", "docs/adr", "docs/decisions", "doc/adr", "adr"];
+var LOCAL_DEFAULT_DIR = "docs/decisions";
+var FALLBACK_DIRS = ["docs/decisions", "docs/adr", "doc/adr", "decisions", "adr"];
 var STATUSES = ["proposed", "accepted", "rejected", "deprecated", "superseded"];
 var LIST_FIELDS = [
   "decision-makers",
@@ -462,7 +463,20 @@ var LIST_FIELDS = [
   "supersedes",
   "related"
 ];
-var KNOWN_FIELDS = /* @__PURE__ */ new Set([...LIST_FIELDS, "status", "date", "superseded-by", "review-by"]);
+var KNOWN_FIELDS = /* @__PURE__ */ new Set([
+  ...LIST_FIELDS,
+  "status",
+  "date",
+  "superseded-by",
+  "review-by",
+  // `number` is required by adrs (it skips MADR files without it); `title` is written by adrs too.
+  "number",
+  "title",
+  // Provenance of an ADR imported from a decision pack (see `adrctl import`).
+  "source",
+  "source-pack",
+  "source-hash"
+]);
 var REQUIRED_SECTIONS = ["Context and Problem Statement", "Decision Outcome"];
 var FILENAME_RE = /^(\d{4,})-([a-z0-9][a-z0-9-]*)\.md$/;
 var CLAIM_BRANCH_RE = /^adr\/(\d{4,})-/;
@@ -589,6 +603,29 @@ function parseSections(body, number) {
   if (h2 !== null) sections.set(h2, buf2.join("\n").trim());
   return { title: cleanTitle(title, number), sections };
 }
+function h2Headings(body) {
+  const out2 = [];
+  let inCode = false;
+  for (const line of body.split("\n")) {
+    if (line.trimStart().startsWith("```")) inCode = !inCode;
+    else if (!inCode && line.startsWith("## ")) out2.push(line.slice(3).trim());
+  }
+  return out2;
+}
+function h3Subsections(text) {
+  const out2 = [];
+  let current = null;
+  for (const line of text.split("\n")) {
+    if (line.startsWith("### ")) {
+      if (current) out2.push({ heading: current.heading, body: current.lines.join("\n").trim() });
+      current = { heading: line.slice(4).trim(), lines: [] };
+    } else if (current) {
+      current.lines.push(line);
+    }
+  }
+  if (current) out2.push({ heading: current.heading, body: current.lines.join("\n").trim() });
+  return out2;
+}
 function parseAdr(text, filePath, number, slug) {
   const { lines: fmLines, body, error } = splitFrontMatter(text);
   const problems = error ? [error] : [];
@@ -623,13 +660,13 @@ function findAdr(adrs, ident) {
     if (exact) return exact;
   }
   const number = parseId(ident);
-  const matches = adrs.filter((a) => a.number === number);
-  if (matches.length === 0) throw new AdrError(`${fmtId(number)} not found`);
-  if (matches.length > 1) {
-    const names = matches.map((a) => a.filename);
+  const matches2 = adrs.filter((a) => a.number === number);
+  if (matches2.length === 0) throw new AdrError(`${fmtId(number)} not found`);
+  if (matches2.length > 1) {
+    const names = matches2.map((a) => a.filename);
     throw new AdrError(`${fmtId(number)} is ambiguous (${names.join(", ")}); pass the file name instead, e.g. ${names[1]}`);
   }
-  return matches[0];
+  return matches2[0];
 }
 function numbersInNames(names) {
   const nums = /* @__PURE__ */ new Set();
@@ -847,8 +884,24 @@ function resolveStore(args) {
     const root = path3.join(cacheHome(), "repos", repoSlug(repo));
     return new Store({ mode: "shared-cache", root, dir: cfg["dir"] ?? DEFAULT_DIR, repo, ...common });
   }
-  const dir = cfg["dir"] ?? FALLBACK_DIRS.find((d) => isDir(path3.join(codeRoot, d))) ?? DEFAULT_DIR;
+  const dir = cfg["dir"] ?? toolDir(codeRoot) ?? FALLBACK_DIRS.find((d) => isDir(path3.join(codeRoot, d))) ?? LOCAL_DEFAULT_DIR;
   return new Store({ mode: "local", root: codeRoot, dir, repo: null, ...common });
+}
+function toolDir(root) {
+  const adrDirFile = path3.join(root, ".adr-dir");
+  if (isFile(adrDirFile)) {
+    const d = readText(adrDirFile).split(/\r?\n/)[0]?.trim();
+    if (d) return d;
+  }
+  const toml = path3.join(root, "adrs.toml");
+  if (isFile(toml)) {
+    for (const line of readText(toml).split(/\r?\n/)) {
+      if (/^\s*\[/.test(line)) break;
+      const m = /^\s*adr_dir\s*=\s*["']([^"']+)["']/.exec(line);
+      if (m) return m[1];
+    }
+  }
+  return null;
 }
 function fetchStamp(root) {
   const p = git(["rev-parse", "--git-path", "adrctl-fetched"], root, false);
@@ -1073,6 +1126,18 @@ function makeUpdateWorktree(store, name) {
   addWorktree(store, work, ["--no-track", "-b", branch, work, store.remoteRef]);
   return { work, branch };
 }
+function makeFreshWorktree(store, base) {
+  if (!store.hasRemote()) throw new AdrError(`${store.remoteRef} not found in ${store.root}`);
+  for (let i = 1; ; i++) {
+    const suffix = i === 1 ? "" : `-${i}`;
+    const branch = `adr/${base}${suffix}`;
+    const work = path3.join(store.worktreeRoot(), shortDirName(base) + suffix);
+    const taken = exists(work) || gitOk(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], store.root) || gitOk(["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branch}`], store.root);
+    if (taken) continue;
+    addWorktree(store, work, ["--no-track", "-b", branch, work, store.remoteRef]);
+    return { work, branch };
+  }
+}
 function listWorktrees(store) {
   const root = store.worktreeRoot();
   const result = [];
@@ -1093,17 +1158,18 @@ function listWorktrees(store) {
 // src/template.ts
 var DEFAULT_TEMPLATE = [
   "---",
-  "status: proposed  # proposed | accepted | rejected | deprecated | superseded",
-  "date: 2000-01-01  # date of the last status change (YYYY-MM-DD)",
-  "decision-makers: []  # people or roles who own and approve this decision",
-  "consulted: []  # subject-matter experts consulted (two-way communication)",
-  "informed: []  # people or teams kept up to date (one-way communication)",
-  "tags: []  # topics used for retrieval, e.g. [database, messaging]",
-  'repos: ["*"]  # code repositories this decision governs (globs on repo name)',
-  "paths: []  # file globs inside those repos; [] means the whole repo",
-  "supersedes: []  # ADRs this decision replaces, e.g. [ADR-0007]",
-  "superseded-by:  # set when status becomes superseded",
-  "related: []  # other relevant ADRs",
+  "number: 0",
+  "status: proposed",
+  "date: 2000-01-01",
+  "decision-makers: []",
+  "consulted: []",
+  "informed: []",
+  "tags: []",
+  'repos: ["*"]',
+  "paths: []",
+  "supersedes: []",
+  "superseded-by:",
+  "related: []",
   "---",
   "",
   "# {{title}}",
@@ -1321,6 +1387,14 @@ function validateAdrs(adrs, adrDir, opts = {}) {
     const date = String(a.meta["date"] ?? "");
     if (!date) add("error", a, "missing 'date' in front matter");
     else if (!DATE_RE.test(date)) add("error", a, `date '${date}' is not YYYY-MM-DD`);
+    const declared = a.meta["number"];
+    if (declared != null && declared !== "") {
+      if (Array.isArray(declared) || !/^\d+$/.test(declared)) {
+        add("error", a, `'number' must be a whole number, not '${String(declared)}'`);
+      } else if (Number.parseInt(declared, 10) !== a.number) {
+        add("error", a, `front matter number ${declared} does not match the file name (${fmtId(a.number)})`);
+      }
+    }
     const reviewBy = String(a.meta["review-by"] ?? "");
     if (reviewBy && DATE_RE.test(reviewBy) && reviewBy < today() && status === "accepted") {
       add("warning", a, `review-by date ${reviewBy} has passed; revisit this decision`);
@@ -1462,6 +1536,7 @@ function writeNewAdr(args, store, work, branch, number, name, title) {
   for (const n of supersedes) findAdr(existing, n);
   const repos = splitCsv(args.repos);
   const updates = {
+    number: String(number),
     status: "proposed",
     date: today(),
     "decision-makers": splitCsv(args.decisionMakers),
@@ -1522,6 +1597,7 @@ function renumberInTree(adrDir, target, newN, only = null) {
     const original = readText(p);
     let updated = original.replace(ADR_REF_RE, (m0, g1) => Number.parseInt(g1, 10) === oldN ? fmtId(newN) : m0);
     updated = replaceAllLiteral(updated, oldName, newName);
+    if (name === newName && target.meta["number"] != null) updated = setFrontMatter(updated, { number: String(newN) });
     if (updated !== original) {
       writeText(p, updated, original);
       if (!changed.includes(p)) changed.push(p);
@@ -1704,10 +1780,10 @@ function cmdCheckout(args) {
     branch = spec;
   } else {
     const n = parseId(spec);
-    const matches = all.filter((b) => Number.parseInt(/^adr\/(?:update-)?(\d{4,})-/.exec(b)?.[1] ?? "-1", 10) === n);
-    if (matches.length === 0) throw new AdrError(`no adr/* branch found for ${fmtId(n)}; see \`adrctl pending\``);
-    if (matches.length > 1) throw new AdrError(`several branches match ${fmtId(n)}: ${matches.join(", ")}; pass the branch name`);
-    branch = matches[0];
+    const matches2 = all.filter((b) => Number.parseInt(/^adr\/(?:update-)?(\d{4,})-/.exec(b)?.[1] ?? "-1", 10) === n);
+    if (matches2.length === 0) throw new AdrError(`no adr/* branch found for ${fmtId(n)}; see \`adrctl pending\``);
+    if (matches2.length > 1) throw new AdrError(`several branches match ${fmtId(n)}: ${matches2.join(", ")}; pass the branch name`);
+    branch = matches2[0];
   }
   const existing = listWorktrees(store).find((w) => w.branch === branch);
   let work;
@@ -1816,6 +1892,364 @@ function cmdRenumber(args) {
     for (const c of changed) out(`  ${c}`);
   });
   return 0;
+}
+
+// src/commands/agents.ts
+import * as path6 from "node:path";
+
+// src/blocks.ts
+function count(haystack, needle) {
+  return haystack.split(needle).length - 1;
+}
+function upsertBlock(original, block, markers, opts) {
+  const starts = count(original, markers.start);
+  const ends = count(original, markers.end);
+  if (starts === 1 && ends === 1 && original.indexOf(markers.start) < original.indexOf(markers.end)) {
+    const start = original.indexOf(markers.start);
+    const end = original.indexOf(markers.end);
+    return original.slice(0, start) + block + original.slice(end + markers.end.length);
+  }
+  if (starts === 0 && ends === 0) {
+    if (!original) return opts.newFile + block + "\n";
+    return original.replace(/\n+$/, "") + "\n\n" + (opts.heading ? opts.heading + "\n\n" : "") + block + "\n";
+  }
+  throw new AdrError(
+    `${opts.file} has ${starts} '${markers.start}' and ${ends} '${markers.end}' marker(s); restore exactly one pair (start before end) and run the command again`
+  );
+}
+function sameText(a, b) {
+  return a.split("\r\n").join("\n") === b.split("\r\n").join("\n");
+}
+
+// src/jsonadr.ts
+import { createHash as createHash2 } from "node:crypto";
+var JSON_ADR_SCHEMA = "https://raw.githubusercontent.com/joshrotenberg/adrs/main/schema/json-adr/v1.json";
+var JSON_ADR_VERSION = "1.0.0";
+var MAPPED_SECTIONS = /* @__PURE__ */ new Set([
+  "Context and Problem Statement",
+  "Decision Drivers",
+  "Considered Options",
+  "Decision Outcome",
+  "Pros and Cons of the Options"
+]);
+var SCOPE_SECTION = "Scope";
+function isRecord(v) {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+function str(v) {
+  return typeof v === "string" ? v : typeof v === "number" ? String(v) : "";
+}
+function strList(v) {
+  return Array.isArray(v) ? v.map(str).map((s) => s.trim()).filter(Boolean) : [];
+}
+function normStatus(s) {
+  const v = s.trim().toLowerCase();
+  if (!v) return "proposed";
+  return v.startsWith("superseded") ? "superseded" : v;
+}
+function normalizeItem(r, where) {
+  if (!isRecord(r)) throw new AdrError(`${where} is not an object`);
+  const number = r["number"];
+  if (typeof number !== "number" || !Number.isInteger(number) || number < 1) {
+    throw new AdrError(`${where}: "number" must be a positive integer`);
+  }
+  const title = str(r["title"]).trim();
+  if (!title) throw new AdrError(`${where}: "title" is required`);
+  const item = { number, title, status: normStatus(str(r["status"])), date: str(r["date"]).trim() };
+  for (const key of ["deciders", "consulted", "informed", "tags", "decision_drivers"]) {
+    const v = strList(r[key]);
+    if (v.length) item[key] = v;
+  }
+  for (const key of ["source_uri", "context", "decision", "confirmation", "path"]) {
+    const v = str(r[key]).trim();
+    if (v) item[key] = v;
+  }
+  if (Array.isArray(r["considered_options"])) {
+    const options = [];
+    for (const o of r["considered_options"]) {
+      if (!isRecord(o) || !str(o["name"]).trim()) continue;
+      const opt = { name: str(o["name"]).trim() };
+      const description = str(o["description"]).trim();
+      if (description) opt.description = description;
+      const pros = strList(o["pros"]);
+      const cons = strList(o["cons"]);
+      if (pros.length) opt.pros = pros;
+      if (cons.length) opt.cons = cons;
+      options.push(opt);
+    }
+    if (options.length) item.considered_options = options;
+  }
+  const c = r["consequences"];
+  if (typeof c === "string" && c.trim()) item.consequences = c.trim();
+  else if (Array.isArray(c)) {
+    const list = strList(c);
+    if (list.length) item.consequences = list;
+  } else if (isRecord(c)) {
+    const structured = {};
+    for (const key of ["positive", "negative", "risks"]) {
+      const v = strList(c[key]);
+      if (v.length) structured[key] = v;
+    }
+    if (Object.keys(structured).length) item.consequences = structured;
+  }
+  if (Array.isArray(r["links"])) {
+    const links = [];
+    for (const l of r["links"]) {
+      if (!isRecord(l) || !str(l["type"]) || typeof l["target"] !== "number") continue;
+      const link = { type: str(l["type"]), target: l["target"] };
+      if (str(l["description"])) link.description = str(l["description"]);
+      links.push(link);
+    }
+    if (links.length) item.links = links;
+  }
+  if (isRecord(r["custom_sections"])) {
+    const custom = {};
+    for (const [k, v] of Object.entries(r["custom_sections"])) if (str(v).trim()) custom[k] = str(v).trim();
+    if (Object.keys(custom).length) item.custom_sections = custom;
+  }
+  return item;
+}
+function readPack(text, label) {
+  let data;
+  try {
+    data = JSON.parse(text.replace(/^﻿/, ""));
+  } catch (err) {
+    throw new AdrError(`${label} is not valid JSON: ${err.message}`);
+  }
+  if (!isRecord(data)) throw new AdrError(`${label} is not a JSON-ADR document (expected an object)`);
+  if (data["version"] !== JSON_ADR_VERSION) {
+    throw new AdrError(`${label}: unsupported JSON-ADR version ${JSON.stringify(data["version"])} (expected "${JSON_ADR_VERSION}")`);
+  }
+  const raw = Array.isArray(data["adrs"]) ? data["adrs"] : isRecord(data["adr"]) ? [data["adr"]] : null;
+  if (!raw) throw new AdrError(`${label}: a JSON-ADR document needs an "adrs" list or an "adr" object`);
+  const items = raw.map((r, i) => normalizeItem(r, `${label} entry ${i + 1}`));
+  const tool = isRecord(data["tool"]) ? data["tool"] : {};
+  const repo = isRecord(data["repository"]) ? data["repository"] : {};
+  const stem = baseName(label).replace(/\.json$/i, "");
+  const parent = baseName(label.slice(0, Math.max(0, label.length - baseName(label).length - 1)));
+  const name = str(repo["name"]).trim() || (stem.toLowerCase() === "pack" && parent ? parent : stem);
+  return { name, version: str(tool["version"]).trim(), items };
+}
+function packKey(pack, item) {
+  return item.source_uri ?? `${pack.name}#${item.number}`;
+}
+function canonical(v) {
+  if (Array.isArray(v)) return v.map(canonical);
+  if (isRecord(v)) {
+    const out2 = {};
+    for (const k of Object.keys(v).sort()) out2[k] = canonical(v[k]);
+    return out2;
+  }
+  return v;
+}
+function itemHash(item) {
+  const { number: _n, status: _s, date: _d, path: _p, ...content } = item;
+  return createHash2("sha256").update(JSON.stringify(canonical(content)), "utf8").digest("hex").slice(0, 12);
+}
+function cleanText(text) {
+  return text.replace(/<!--[\s\S]*?-->/g, "").split("\n").map((l) => l.trimEnd()).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+function isTemplateResidue(text) {
+  return text.replace(/\b(chosen option|good|bad|neutral|because)\b/gi, "").replace(/[\s"'`:.,;*-]/g, "") === "";
+}
+function bullets(text) {
+  const out2 = [];
+  for (const raw of cleanText(text).split("\n")) {
+    const m = /^\s*[*-]\s+(.*)$/.exec(raw);
+    if (m) out2.push(m[1].trim());
+    else if (out2.length && /^\s{2,}\S/.test(raw)) out2[out2.length - 1] += " " + raw.trim();
+  }
+  return out2.filter((v) => v && !isTemplateResidue(v));
+}
+function leadText(text) {
+  const i = text.search(/^### /m);
+  return i < 0 ? text : text.slice(0, i);
+}
+var GOOD = /^good, because\b\s*/i;
+var BAD = /^bad, because\b\s*/i;
+function optionsOf(adr) {
+  const byName = /* @__PURE__ */ new Map();
+  const order = [];
+  const get = (name) => {
+    const key = name.toLowerCase();
+    let o = byName.get(key);
+    if (!o) {
+      o = { name };
+      byName.set(key, o);
+      order.push(key);
+    }
+    return o;
+  };
+  for (const name of bullets(adr.section("Considered Options"))) get(name);
+  for (const { heading, body } of h3Subsections(adr.section("Pros and Cons of the Options"))) {
+    const name = cleanText(heading);
+    if (!name) continue;
+    const o = get(name);
+    const description = [];
+    for (const line of cleanText(body).split("\n")) {
+      const b = /^\s*[*-]\s+(.*)$/.exec(line);
+      const text = (b ? b[1] : line).trim();
+      if (!text || isTemplateResidue(text)) continue;
+      if (b && GOOD.test(text)) (o.pros ??= []).push(text.replace(GOOD, ""));
+      else if (b && BAD.test(text)) (o.cons ??= []).push(text.replace(BAD, ""));
+      else description.push(b ? `- ${text}` : text);
+    }
+    if (description.length) o.description = description.join("\n");
+  }
+  return order.map((k) => byName.get(k));
+}
+function consequencesOf(adr) {
+  const items = bullets(adr.section("Consequences"));
+  if (!items.length) return void 0;
+  if (items.every((i) => GOOD.test(i) || BAD.test(i))) {
+    const positive = items.filter((i) => GOOD.test(i)).map((i) => i.replace(GOOD, ""));
+    const negative = items.filter((i) => BAD.test(i)).map((i) => i.replace(BAD, ""));
+    return { ...positive.length ? { positive } : {}, ...negative.length ? { negative } : {} };
+  }
+  return items;
+}
+function adrToJsonAdr(adr, opts) {
+  const item = { number: adr.number, title: adr.title, status: adr.status || "proposed", date: String(adr.meta["date"] ?? "") };
+  const lists = [
+    ["deciders", "decision-makers"],
+    ["consulted", "consulted"],
+    ["informed", "informed"],
+    ["tags", "tags"]
+  ];
+  for (const [key, field] of lists) {
+    const v = adr.lst(field);
+    if (v.length) item[key] = v;
+  }
+  const source = opts.baseUrl ? `${opts.baseUrl.replace(/\/+$/, "")}/${adr.filename}` : String(adr.meta["source"] ?? "");
+  if (/^[a-z][a-z0-9+.-]*:\S+$/i.test(source)) item.source_uri = source;
+  const context = cleanText(adr.section("Context and Problem Statement"));
+  if (context) item.context = context;
+  const drivers = bullets(adr.section("Decision Drivers"));
+  if (drivers.length) item.decision_drivers = drivers;
+  const options = optionsOf(adr);
+  if (options.length) item.considered_options = options;
+  const decision = cleanText(leadText(adr.section("Decision Outcome")));
+  if (decision && !isTemplateResidue(decision)) item.decision = decision;
+  const consequences = consequencesOf(adr);
+  if (consequences && opts.adrsCompat) item.consequences = bullets(adr.section("Consequences")).join("\n");
+  else if (consequences) item.consequences = consequences;
+  const confirmation = cleanText(adr.section("Confirmation"));
+  if (confirmation) item.confirmation = confirmation;
+  const links = [];
+  for (const [field, type] of [
+    ["supersedes", "supersedes"],
+    ["superseded-by", "superseded-by"],
+    ["related", "relates-to"]
+  ]) {
+    for (const target of adr.refs(field)) links.push({ type, target });
+  }
+  if (links.length) item.links = links;
+  const custom = {};
+  for (const heading of h2Headings(adr.body)) {
+    if (MAPPED_SECTIONS.has(heading)) continue;
+    const text = cleanText(adr.section(heading));
+    if (text) custom[heading] = text;
+  }
+  const repos = adr.repos;
+  if (adr.paths.length || repos.length !== 1 || repos[0] !== "*") {
+    custom[SCOPE_SECTION] = [`- repos: ${repos.join(", ")}`, ...adr.paths.length ? [`- paths: ${adr.paths.join(", ")}`] : []].join("\n");
+  }
+  if (Object.keys(custom).length) item.custom_sections = custom;
+  item.path = `${opts.dir}/${adr.filename}`;
+  return item;
+}
+function parseScope(text) {
+  const scope = { repos: [], paths: [] };
+  for (const line of (text ?? "").split("\n")) {
+    const m = /^\s*[*-]?\s*(repos|paths)\s*:\s*(.*)$/i.exec(line);
+    if (!m) continue;
+    const values = m[2].split(",").map((v) => v.trim().replace(/^`|`$/g, "")).filter(Boolean);
+    scope[m[1].toLowerCase()].push(...values);
+  }
+  return scope;
+}
+function stripLead(text, re) {
+  return text.replace(re, "");
+}
+function renderImported(item, meta) {
+  const scope = parseScope(item.custom_sections?.[SCOPE_SECTION]);
+  const out2 = [
+    "---",
+    `number: ${meta.number}`,
+    "status: proposed",
+    `date: ${meta.date}`,
+    "decision-makers: []",
+    `consulted: ${fmtValue(item.consulted ?? [])}`,
+    `informed: ${fmtValue(item.informed ?? [])}`,
+    `tags: ${fmtValue(item.tags ?? [])}`,
+    `repos: ${fmtValue(scope.repos.length ? scope.repos : ["*"])}`,
+    `paths: ${fmtValue(scope.paths)}`,
+    "supersedes: []",
+    "superseded-by:",
+    `related: ${fmtValue(meta.related)}`,
+    `source: ${fmtValue(meta.source)}`,
+    `source-pack: ${fmtValue(meta.sourcePack)}`,
+    `source-hash: ${fmtValue(meta.sourceHash)}`,
+    "---",
+    "",
+    `# ${item.title}`,
+    "",
+    "## Context and Problem Statement",
+    "",
+    item.context ?? "<!-- Describe the context and problem. -->",
+    ""
+  ];
+  if (item.decision_drivers?.length) {
+    out2.push("## Decision Drivers", "", ...item.decision_drivers.map((d) => `* ${d}`), "");
+  }
+  out2.push("## Considered Options", "");
+  const options = item.considered_options ?? [];
+  if (options.length) out2.push(...options.map((o) => `* ${o.name}`));
+  else out2.push("* <!-- option 1 -->", "* <!-- option 2 -->");
+  out2.push("", "## Decision Outcome", "");
+  out2.push(item.decision ?? 'Chosen option: "<!-- one of the considered options -->", because <!-- justification -->.');
+  out2.push("", "### Consequences", "");
+  const c = item.consequences;
+  if (typeof c === "string") out2.push(c);
+  else if (Array.isArray(c)) out2.push(...c.map((x) => /^[*-]\s/.test(x) ? x : `* ${x}`));
+  else if (c) {
+    out2.push(...(c.positive ?? []).map((x) => `* Good, because ${stripLead(x, GOOD)}`));
+    out2.push(...(c.negative ?? []).map((x) => `* Bad, because ${stripLead(x, BAD)}`));
+    out2.push(...(c.risks ?? []).map((x) => `* Risk: ${x}`));
+  } else {
+    out2.push("* Good, because <!-- positive consequence -->", "* Bad, because <!-- negative consequence -->");
+  }
+  out2.push("", "### Confirmation", "", item.confirmation ?? "<!-- Concrete, checkable rules reviewers can verify. -->", "");
+  const detailed = options.filter((o) => o.description || o.pros?.length || o.cons?.length);
+  if (detailed.length) {
+    out2.push("## Pros and Cons of the Options", "");
+    for (const o of detailed) {
+      out2.push(`### ${o.name}`, "");
+      if (o.description) out2.push(o.description, "");
+      const args = [
+        ...(o.pros ?? []).map((p) => `* Good, because ${stripLead(p, GOOD)}`),
+        ...(o.cons ?? []).map((p) => `* Bad, because ${stripLead(p, BAD)}`)
+      ];
+      if (args.length) out2.push(...args, "");
+    }
+  }
+  const custom = item.custom_sections ?? {};
+  for (const [heading, text] of Object.entries(custom)) {
+    if (heading === SCOPE_SECTION || heading === "More Information") continue;
+    out2.push(`## ${heading}`, "", text, "");
+  }
+  out2.push("## More Information", "");
+  if (custom["More Information"]) out2.push(custom["More Information"], "");
+  out2.push(`Imported with \`adrctl import\` from ${meta.label}: ${meta.source}`, "");
+  return out2.join("\n");
+}
+function refNumber(ref) {
+  if (!ref) return null;
+  try {
+    return parseId(ref);
+  } catch {
+    return null;
+  }
 }
 
 // src/commands/query.ts
@@ -2083,9 +2517,502 @@ function cmdPending(args) {
   return 0;
 }
 
-// src/commands/repo.ts
+// src/commands/agents.ts
+var DECISIONS_START = "<!-- adrctl:decisions:start -->";
+var DECISIONS_END = "<!-- adrctl:decisions:end -->";
+var DEFAULT_TARGETS = ["AGENTS.md", "CLAUDE.md"];
+var DEFAULT_MAX = 30;
+function governing(adrs, project, noGlobal) {
+  const rank = { repo: 0, scoped: 1, global: 2 };
+  const list = [];
+  for (const adr of adrs) {
+    if (adr.status !== "accepted") continue;
+    const hit = classify(adr, project, []);
+    if (!hit || hit.tier === "path" || hit.tier === "global" && noGlobal) continue;
+    list.push({ adr, tier: hit.tier });
+  }
+  return list.sort((a, b) => rank[a.tier] - rank[b.tier] || a.adr.number - b.adr.number);
+}
+function firstSentence(text) {
+  const m = /^([\s\S]+?[.!?])(\s|$)/.exec(text);
+  return (m ? m[1] : text).trim();
+}
+function ruleLine(adr, max = 220) {
+  const rule = bullets(adr.section("Confirmation"))[0] ?? firstSentence(cleanText(leadText(adr.section("Decision Outcome"))));
+  const oneLine = rule.replace(/\s+/g, " ").trim();
+  return oneLine.length > max ? oneLine.slice(0, max - 3).trimEnd() + "..." : oneLine;
+}
+function webUrl(repo, branch, rel) {
+  if (!repo) return null;
+  const m = /^(?:https?:\/\/|ssh:\/\/git@|git@)([^/:]+)[/:]([^/]+)\/([^/]+?)(?:\.git)?\/?$/.exec(repo.trim());
+  if (!m) return null;
+  const [, host, owner, name] = m;
+  const base = `https://${host}/${owner}/${name}`;
+  const file = rel.split("/").map(encodeURIComponent).join("/");
+  if (host === "github.com" || host.startsWith("github.")) return `${base}/blob/${branch}/${file}`;
+  if (host.includes("gitlab")) return `${base}/-/blob/${branch}/${file}`;
+  if (host === "bitbucket.org") return `${base}/src/${branch}/${file}`;
+  return null;
+}
+function staticDir(pattern, root) {
+  const p = pattern.trim().split("\\").join("/").replace(/^\.\//, "").replace(/^\/+/, "").replace(/\/+$/, "");
+  const parts = p.split("/");
+  const fixed = [];
+  for (const part of parts) {
+    if (/[*?[\]{}]/.test(part)) break;
+    fixed.push(part);
+  }
+  if (fixed.length === parts.length && !isDir(path6.join(root, p))) fixed.pop();
+  return fixed.filter(Boolean).join("/");
+}
+function nestedDirs(adr, root) {
+  const dirs = /* @__PURE__ */ new Set();
+  for (const p of adr.paths) {
+    const d = staticDir(p, root);
+    if (!d || !isDir(path6.join(root, d))) return [];
+    dirs.add(d);
+  }
+  return [...dirs];
+}
+function linkFor(store, adr, fromDir) {
+  if (store.mode === "local") return path6.relative(fromDir, adr.path).split(path6.sep).join("/");
+  return webUrl(store.repo, store.branch, `${store.dir}/${adr.filename}`);
+}
+function renderBlock(store, list, fromDir, opts) {
+  const lines2 = [
+    DECISIONS_START,
+    "## Architecture decisions",
+    "",
+    "<!-- Generated by `adrctl agents` from the team's ADRs. Edit the ADRs, not this block. -->",
+    ""
+  ];
+  if (!list.length) {
+    lines2.push(opts.nested ? "No accepted ADRs are scoped to this directory." : "No accepted ADRs govern this repository yet.");
+  } else {
+    lines2.push(
+      opts.nested ? "These accepted Architecture Decision Records govern the code in this directory. Follow them." : "These accepted Architecture Decision Records govern this repository. Follow them.",
+      "Before changing code that one governs, read the full ADR. If a change would contradict one, stop and",
+      "propose a superseding ADR instead of deviating.",
+      ""
+    );
+    for (const adr of list.slice(0, opts.max)) {
+      const link = linkFor(store, adr, fromDir);
+      const id = link ? `[${adr.id}](${link})` : `${adr.id} (\`adrctl show ${adr.id}\`)`;
+      const rule = ruleLine(adr);
+      const scope = !opts.nested && adr.paths.length ? ` *(applies to ${adr.paths.map((p) => `\`${p}\``).join(", ")})*` : "";
+      lines2.push(`- **${id}** ${adr.title}${rule ? `: ${rule}` : ""}${scope}`);
+    }
+    if (list.length > opts.max) lines2.push(`- ...and ${list.length - opts.max} more; run \`adrctl relevant\` to see them all.`);
+  }
+  lines2.push(DECISIONS_END);
+  return lines2.join("\n");
+}
+function generatedNestedFiles(root, fileNames) {
+  const proc = run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: root, check: false });
+  if (proc.status !== 0) return [];
+  return splitZ(proc.stdout).filter((f) => f.includes("/") && fileNames.includes(path6.posix.basename(f))).map((f) => path6.join(root, f)).filter((f) => isFile(f) && readText(f).includes(DECISIONS_START));
+}
+function cmdAgents(args) {
+  const store = resolveStore(args);
+  const adrs = requireAdrs(store);
+  const project = args.project || store.project;
+  const root = store.codeRoot;
+  const max = args.max ?? DEFAULT_MAX;
+  if (max < 1) throw new AdrError("--max must be 1 or more");
+  const names = args.file?.length ? args.file : DEFAULT_TARGETS.filter((f) => isFile(path6.join(root, f)));
+  if (!names.length) {
+    throw new AdrError(`no AGENTS.md or CLAUDE.md in ${root}; pass --file AGENTS.md (or --file CLAUDE.md) to create one`);
+  }
+  const list = governing(adrs, project, args.noGlobal ?? false);
+  const rootList = [];
+  const nested = /* @__PURE__ */ new Map();
+  for (const { adr, tier } of list) {
+    const dirs = args.nested && tier === "scoped" ? nestedDirs(adr, root) : [];
+    if (!dirs.length) rootList.push(adr);
+    for (const d of dirs) nested.set(d, [...nested.get(d) ?? [], adr]);
+  }
+  const plans = [];
+  const plan = (file, forFile, isNested) => {
+    const original = isFile(file) ? readText(file) : "";
+    const block = renderBlock(store, forFile, path6.dirname(file), { nested: isNested, max });
+    plans.push({ file, original, updated: upsertBlock(original, block, { start: DECISIONS_START, end: DECISIONS_END }, { file, newFile: "" }) });
+  };
+  for (const name of names) plan(path6.resolve(root, name), rootList, false);
+  const fileNames = [...new Set(names.map((n) => path6.basename(n)))];
+  for (const [dir, forDir] of [...nested].sort(([a], [b]) => a.localeCompare(b))) {
+    for (const n of fileNames) plan(path6.join(root, dir, n), forDir, true);
+  }
+  for (const file of generatedNestedFiles(root, fileNames)) {
+    if (!plans.some((p) => samePath(p.file, file))) plan(file, [], true);
+  }
+  const files = plans.map((p) => ({ file: p.file, changed: !sameText(p.original, p.updated) }));
+  if (!args.check) {
+    for (const p of plans) if (!sameText(p.original, p.updated)) writeText(p.file, p.updated, p.original || null);
+  }
+  const stale = files.filter((f) => f.changed);
+  emit(args, { check: Boolean(args.check), decisions: list.map((g) => g.adr.id), files }, () => {
+    for (const f of files) {
+      out(`${f.changed ? args.check ? "out of date" : "updated" : "up to date"}  ${f.file}`);
+    }
+    if (args.check && stale.length) out("Run `adrctl agents` to update the generated decisions block.");
+  });
+  return args.check && stale.length ? 1 : 0;
+}
+
+// src/commands/interop.ts
+import * as path8 from "node:path";
+
+// src/packs.ts
 import * as fs4 from "node:fs";
-import * as path6 from "node:path";
+import * as path7 from "node:path";
+var DEFAULT_PACK_FILES = ["pack.json", "adr-pack/pack.json"];
+function resolvePackSource(spec, opts) {
+  if (looksLikeUrl(spec)) return fromGit(spec, opts);
+  const local = path7.resolve(opts.cwd, expandUser(spec));
+  if (isFile(local)) {
+    if (opts.packPath || opts.ref) throw new AdrError("--pack-path and --ref apply to a directory or repository, not a file");
+    return { file: local, origin: local, commit: null };
+  }
+  if (isDir(local)) {
+    if (opts.ref) return fromGit(local, opts);
+    return { file: findPackFile(local, opts.packPath, spec), origin: local, commit: null };
+  }
+  throw new AdrError(
+    `pack not found: ${spec} (expected a JSON-ADR file, a directory containing ${DEFAULT_PACK_FILES.join(" or ")}, or a git URL)`
+  );
+}
+function findPackFile(dir, sub, label) {
+  const candidates = sub ? [path7.join(dir, sub)] : DEFAULT_PACK_FILES.map((f) => path7.join(dir, f));
+  for (const c of candidates) {
+    if (isFile(c)) return c;
+    if (isDir(c) && isFile(path7.join(c, "pack.json"))) return path7.join(c, "pack.json");
+  }
+  throw new AdrError(`no pack found in ${label}: looked for ${candidates.map((c) => path7.relative(dir, c) || c).join(", ")}`);
+}
+function fromGit(url, opts) {
+  const key = `${url}#${opts.ref ?? ""}`;
+  const dir = path7.join(cacheHome(), "packs", repoSlug(key));
+  withLock(path7.join(cacheHome(), "locks", `pack-${repoSlug(key)}`), () => {
+    if (!exists(path7.join(dir, ".git"))) {
+      if (opts.offline) throw new AdrError(`no cached copy of ${url} yet and --offline was given`);
+      fs4.rmSync(dir, { recursive: true, force: true });
+      fs4.mkdirSync(dir, { recursive: true });
+      git(["init", "--quiet"], dir);
+      git(["remote", "add", "origin", url], dir);
+    }
+    if (opts.offline) return;
+    const depth = looksLikeUrl(url) ? ["--depth", "1"] : [];
+    const fetched = run(["git", "fetch", "--quiet", ...depth, "origin", opts.ref ?? "HEAD"], { cwd: dir, check: false });
+    if (fetched.status !== 0) {
+      throw new AdrError(`could not fetch ${opts.ref ?? "the default branch"} of ${url}: ${fetched.stderr.trim()}`);
+    }
+    git(["checkout", "--quiet", "--force", "--detach", "FETCH_HEAD"], dir);
+  });
+  const commit = git(["rev-parse", "HEAD"], dir, false) || null;
+  return { file: findPackFile(dir, opts.packPath, url), origin: opts.ref ? `${url}#${opts.ref}` : url, commit };
+}
+
+// src/commands/interop.ts
+function repoName(repo) {
+  const parts = repo.replace(/\.git$/, "").split(/[/:\\]/).filter(Boolean);
+  return parts.slice(-2).join("/") || repo;
+}
+function offlineRequested(args) {
+  return args.offline || !["", "0", "false"].includes(process.env["ADRCTL_OFFLINE"] ?? "");
+}
+function cmdExport(args) {
+  const store = resolveStore(args);
+  let adrs = requireAdrs(store);
+  if (args.ids?.length) adrs = args.ids.map((id) => findAdr(adrs, id));
+  const wanted = new Set(splitCsv(args.status).map((s) => s.toLowerCase()));
+  if (wanted.size) adrs = adrs.filter((a) => wanted.has(a.status));
+  const bad = adrs.filter((a) => !a.title || !DATE_RE.test(String(a.meta["date"] ?? "")));
+  if (bad.length) {
+    throw new AdrError(`JSON-ADR needs a title and a YYYY-MM-DD date; fix ${bad.map((a) => a.filename).join(", ")} (see \`adrctl validate\`)`);
+  }
+  const doc = {
+    $schema: JSON_ADR_SCHEMA,
+    version: JSON_ADR_VERSION,
+    tool: { name: "adrctl", version: VERSION },
+    repository: { name: args.repoName || (store.repo ? repoName(store.repo) : store.project), adr_directory: store.dir },
+    adrs: adrs.map((a) => adrToJsonAdr(a, { dir: store.dir, baseUrl: args.baseUrl, adrsCompat: args.adrsCompat }))
+  };
+  const text = JSON.stringify(doc, null, 2) + "\n";
+  if (!args.output) {
+    process.stdout.write(text);
+    return 0;
+  }
+  const file = path8.resolve(resolvePath(args.chdir ?? process.cwd()), args.output);
+  writeText(file, text);
+  emit(args, { file, count: adrs.length }, () => out(`wrote ${adrs.length} ADRs to ${file}`));
+  return 0;
+}
+function loadPack(args) {
+  const source = resolvePackSource(args.source ?? "", {
+    cwd: resolvePath(args.chdir ?? process.cwd()),
+    packPath: args.packPath,
+    ref: args.ref,
+    offline: offlineRequested(args)
+  });
+  const pack = readPack(readText(source.file), source.file);
+  return { pack, source, label: pack.version ? `${pack.name}@${pack.version}` : pack.name };
+}
+function tail(uri) {
+  return uri.split(/[/#:]/).pop() ?? uri;
+}
+function matches(pack, item, sel) {
+  const key = packKey(pack, item);
+  return sel === String(item.number) || slugify(sel) === slugify(item.title) || sel === key || tail(key) === sel || tail(key).endsWith(`.${sel}`);
+}
+function selectItems(pack, select) {
+  if (!select.length) return pack.items;
+  const chosen = [];
+  for (const sel of select) {
+    const found = pack.items.filter((i) => matches(pack, i, sel));
+    if (!found.length) throw new AdrError(`'${sel}' matches nothing in pack ${pack.name}; see \`adrctl import <source> --list\``);
+    for (const i of found) if (!chosen.includes(i)) chosen.push(i);
+  }
+  return chosen;
+}
+function importedSources(adrs) {
+  const map = /* @__PURE__ */ new Map();
+  for (const a of adrs) {
+    const src = String(a.meta["source"] ?? "");
+    if (src) map.set(src, a.id);
+  }
+  return map;
+}
+function pendingSources(store) {
+  const map = /* @__PURE__ */ new Map();
+  if (!store.shared || !store.hasRemote()) return map;
+  for (const ref of lines(git(["for-each-ref", "--format=%(refname:short)", "refs/remotes/origin/adr/"], store.root, false))) {
+    const added = branchDiffNames(store, ref, { filter: "A" });
+    if (!added.length || branchMerged(store, ref, added)) continue;
+    for (const file of added) {
+      const m = FILENAME_RE.exec(path8.posix.basename(file));
+      if (!m) continue;
+      const content = run(["git", "show", store.treePath(ref, file)], { cwd: store.root, check: false }).stdout;
+      const source = parseFrontMatter(splitFrontMatter(content).lines ?? []).data["source"];
+      if (typeof source === "string" && source) {
+        map.set(source, `${fmtId(Number.parseInt(m[1], 10))} (pending on ${ref.replace(/^origin\//, "")})`);
+      }
+    }
+  }
+  return map;
+}
+function adoptedSources(store) {
+  return new Map([...pendingSources(store), ...importedSources(loadAdrs(store.adrDir))]);
+}
+function cmdImport(args) {
+  const { pack, source, label } = loadPack(args);
+  if (args.list) return listPack(args, pack, label, source);
+  const store = resolveStore(args);
+  if (args.check) return checkPack(args, store, pack, label, source);
+  if (args.noWorktree && store.mode === "shared-cache") {
+    throw new AdrError("--no-worktree would write into adrctl's private cache of the ADR repository; leave it out");
+  }
+  sync(store, { force: true });
+  const already = adoptedSources(store);
+  const chosen = selectItems(pack, splitCsv(args.select));
+  const skipped = chosen.filter((i) => already.has(packKey(pack, i))).map((i) => ({ title: i.title, source: packKey(pack, i), existing: already.get(packKey(pack, i)) }));
+  const todo = chosen.filter((i) => !already.has(packKey(pack, i)));
+  const first = todo.length ? nextNumber(store) : 0;
+  const numbers = new Map(todo.map((item, i) => [item, first + i]));
+  const date = today();
+  const planned = todo.map((item) => {
+    const number = numbers.get(item);
+    const related = (item.links ?? []).map((l) => pack.items.find((x) => x.number === l.target)).map((t) => t ? numbers.get(t) ?? refNumber(already.get(packKey(pack, t))) : null).filter((n) => n !== null).map(fmtId);
+    const content = renderImported(item, {
+      number,
+      date,
+      source: packKey(pack, item),
+      sourcePack: pack.name,
+      sourceHash: itemHash(item),
+      related,
+      label
+    });
+    return { item, number, name: `${pad4(number)}-${slugify(item.title)}.md`, content };
+  });
+  if (args.dryRun) {
+    const data = { pack: { name: pack.name, version: pack.version, origin: source.origin, commit: source.commit }, would_import: planned.map((p) => ({ id: fmtId(p.number), file: p.name, title: p.item.title, content: p.content })), skipped };
+    emit(args, data, () => {
+      for (const p of planned) {
+        out(`<!-- would create ${store.dir}/${p.name} -->`);
+        out(p.content);
+      }
+      for (const s of skipped) out(`<!-- already imported as ${s.existing}: ${s.title} -->`);
+    });
+    return 0;
+  }
+  if (!planned.length) {
+    emit(args, { pack: { name: pack.name, version: pack.version }, imported: [], skipped }, () => {
+      out(`Nothing to import from ${label}: every selected entry is already imported.`);
+      for (const s of skipped) out(`  ${s.existing}  ${s.title}`);
+    });
+    return 0;
+  }
+  let work = store.root;
+  let branch = null;
+  if (store.shared && !args.noWorktree) ({ work, branch } = makeFreshWorktree(store, `import-${slugify(pack.name, 30)}`));
+  try {
+    const adrDir = path8.join(work, store.dir);
+    const imported = planned.map((p) => {
+      const file = path8.join(adrDir, p.name);
+      if (exists(file)) throw new AdrError(`${file} already exists`);
+      writeText(file, p.content);
+      return { id: fmtId(p.number), file, title: p.item.title, source: packKey(pack, p.item) };
+    });
+    const data = {
+      pack: { name: pack.name, version: pack.version, origin: source.origin, commit: source.commit },
+      mode: store.mode,
+      worktree: work,
+      branch,
+      imported,
+      skipped,
+      next: branch ? `Review and complete the proposals, then run: adrctl -C "${work}" submit` : "Review and complete the proposals, then commit them."
+    };
+    emit(args, data, () => {
+      out(`Imported ${imported.length} ADR(s) from ${label} as proposals:`);
+      for (const i of imported) out(`  ${i.id}  ${i.title}`);
+      for (const s of skipped) out(`  skipped (already ${s.existing}): ${s.title}`);
+      if (branch) out(`Worktree: ${work} (branch ${branch})`);
+      out(data.next);
+    });
+    return 0;
+  } catch (err) {
+    if (branch) removeWorktree(store, branch, work, true);
+    throw err;
+  }
+}
+function listPack(args, pack, label, source) {
+  let imported = /* @__PURE__ */ new Map();
+  try {
+    const store = resolveStore(args);
+    sync(store);
+    if (isDir(store.adrDir)) imported = adoptedSources(store);
+  } catch (err) {
+    if (!(err instanceof AdrError)) throw err;
+  }
+  const entries = pack.items.map((i) => ({
+    number: i.number,
+    title: i.title,
+    source: packKey(pack, i),
+    tags: i.tags ?? [],
+    options: (i.considered_options ?? []).map((o) => o.name),
+    imported_as: imported.get(packKey(pack, i)) ?? null
+  }));
+  emit(args, { pack: { name: pack.name, version: pack.version, origin: source.origin, commit: source.commit }, entries }, () => {
+    out(`${label} (${entries.length} entries, from ${source.origin})`);
+    for (const e of entries) {
+      out(`  ${String(e.number).padStart(3)}  ${e.title}${e.imported_as ? `  [imported as ${e.imported_as}]` : ""}`);
+      out(`       ${e.source}`);
+    }
+  });
+  return 0;
+}
+function checkPack(args, store, pack, label, source) {
+  const adrs = requireAdrs(store);
+  const byKey = new Map(pack.items.map((i) => [packKey(pack, i), i]));
+  const fromPack = adrs.filter((a) => String(a.meta["source-pack"] ?? "") === pack.name || byKey.has(String(a.meta["source"] ?? "")));
+  const results = fromPack.map((a) => {
+    const key = String(a.meta["source"] ?? "");
+    const item = byKey.get(key);
+    const state = !item ? "removed" : String(a.meta["source-hash"] ?? "") === itemHash(item) ? "current" : "changed";
+    return { id: a.id, title: a.title, status: a.status, source: key, state };
+  });
+  const importedKeys = new Set(fromPack.map((a) => String(a.meta["source"] ?? "")));
+  const available = pack.items.filter((i) => !importedKeys.has(packKey(pack, i))).map((i) => ({ title: i.title, source: packKey(pack, i) }));
+  const drift = results.filter((r) => r.state !== "current");
+  emit(args, { pack: { name: pack.name, version: pack.version, origin: source.origin, commit: source.commit }, results, available }, () => {
+    out(`ADRs imported from ${label}:`);
+    if (!results.length) out("  none");
+    for (const r of results) out(`  ${r.id}  ${r.state.padEnd(8)} ${r.status.padEnd(10)} ${r.title}`);
+    if (available.length) out(`Not imported (${available.length}): ${available.map((a) => a.title).join("; ")}`);
+    if (drift.length) {
+      out("");
+      out("The pack has changed since these were imported. For a proposal that is still undecided, compare it with");
+      out("`adrctl import <source> --select <entry> --dry-run` and update it. For an accepted decision, decide");
+      out("whether the change warrants a superseding ADR; accepted ADRs are not rewritten.");
+    }
+  });
+  return drift.length ? 1 : 0;
+}
+function detectFormat(text) {
+  if (/^---\r?\n[\s\S]*?^status\s*:/m.test(text)) return "madr";
+  if (/^## Status\b/m.test(text)) return "nygard";
+  if (/^\s*[-*] Status:/im.test(text)) return "madr-2-bullets";
+  return "unknown";
+}
+function scanDir(root, dir) {
+  const abs = path8.join(root, dir);
+  if (!isDir(abs)) return null;
+  const names = listMarkdown(abs);
+  const kinds = {
+    "NNNN-title": names.filter((n) => /^\d{4}-.+\.md$/.test(n)),
+    "YYYYMMDD-title": names.filter((n) => /^\d{8}-.+\.md$/.test(n)),
+    "ADR-NNN-title": names.filter((n) => /^ADR-\d+-.+\.md$/i.test(n))
+  };
+  const used = Object.keys(kinds).filter((k) => kinds[k].length);
+  const adrFiles = used.flatMap((k) => kinds[k]);
+  if (!adrFiles.length) return { dir, adrs: 0, naming: "none", format: "unknown" };
+  return {
+    dir,
+    adrs: adrFiles.length,
+    naming: used.length === 1 ? used[0] : "mixed",
+    format: detectFormat(readText(path8.join(abs, adrFiles[0])))
+  };
+}
+function cmdDetect(args) {
+  const cwd = resolvePath(args.chdir ?? process.cwd());
+  const root = gitToplevel(cwd) ?? cwd;
+  const markers = [];
+  const configured = path8.join(root, ".adr.json");
+  if (isFile(configured)) {
+    let dir = null;
+    let repo = null;
+    try {
+      const cfg = JSON.parse(readText(configured));
+      dir = typeof cfg["dir"] === "string" ? cfg["dir"] : null;
+      repo = typeof cfg["repo"] === "string" ? cfg["repo"] : null;
+    } catch {
+    }
+    markers.push({ tool: repo ? `adrctl (shared repository ${repo})` : "adrctl", file: ".adr.json", dir });
+  }
+  if (isFile(path8.join(root, ".adr-dir"))) markers.push({ tool: "adr-tools or adrs", file: ".adr-dir", dir: toolDir(root) });
+  if (isFile(path8.join(root, "adrs.toml"))) markers.push({ tool: "adrs", file: "adrs.toml", dir: toolDir(root) });
+  const log4brains = path8.join(root, ".log4brains.yml");
+  if (isFile(log4brains)) {
+    const m = /^\s*adrFolder:\s*["']?([^"'\r\n#]+)/m.exec(readText(log4brains));
+    markers.push({ tool: "log4brains", file: ".log4brains.yml", dir: m ? m[1].trim().replace(/^\.\//, "") : null });
+  }
+  for (const f of ["docs/adr/.adr-kit.json", "doc/adr/.adr-kit.json"]) {
+    if (isFile(path8.join(root, f))) markers.push({ tool: "adr-kit", file: f, dir: path8.posix.dirname(f) });
+  }
+  const dirs = [.../* @__PURE__ */ new Set([...markers.map((m) => m.dir).filter((d) => !!d), ...FALLBACK_DIRS])];
+  const directories = dirs.map((d) => scanDir(root, d)).filter((d) => d !== null);
+  const withAdrs = directories.filter((d) => d.adrs > 0);
+  let tool = "none";
+  if (markers.some((m) => m.file === ".adr.json")) tool = "adrctl";
+  else if (markers.some((m) => m.tool === "adrs")) tool = "adrs";
+  else if (markers.some((m) => m.tool === "log4brains")) tool = "log4brains";
+  else if (markers.some((m) => m.tool === "adr-kit")) tool = "adr-kit";
+  else if (markers.some((m) => m.file === ".adr-dir")) tool = "adr-tools";
+  else if (withAdrs.some((d) => d.format === "madr")) tool = "madr";
+  else if (withAdrs.some((d) => d.format === "nygard")) tool = "adr-tools";
+  else if (withAdrs.length) tool = "unknown";
+  const data = { root, tool, markers, directories };
+  emit(args, data, () => {
+    out(`ADR tooling in ${root}: ${tool}`);
+    for (const m of markers) out(`  ${m.file.padEnd(24)} ${m.tool}${m.dir ? ` (dir ${m.dir})` : ""}`);
+    for (const d of directories) out(`  ${d.dir.padEnd(24)} ${d.adrs} ADR file(s), ${d.naming}, ${d.format}`);
+    if (!markers.length && !withAdrs.length) out("  no ADRs or ADR tooling found");
+  });
+  return 0;
+}
+
+// src/commands/repo.ts
+import * as fs5 from "node:fs";
+import * as path9 from "node:path";
 import { fileURLToPath } from "node:url";
 function cmdValidate(args) {
   const store = resolveStore(args);
@@ -2096,8 +3023,8 @@ function cmdValidate(args) {
     const known = new Set(adrs.map((a) => a.filename));
     only = /* @__PURE__ */ new Set();
     for (const f of args.files) {
-      const candidates = [path6.resolve(cwd, f), path6.resolve(store.root, f)];
-      const inside = candidates.find((c) => isWithin(c, store.adrDir) && path6.dirname(resolvePath(c)) === resolvePath(store.adrDir));
+      const candidates = [path9.resolve(cwd, f), path9.resolve(store.root, f)];
+      const inside = candidates.find((c) => isWithin(c, store.adrDir) && path9.dirname(resolvePath(c)) === resolvePath(store.adrDir));
       if (!inside) throw new AdrError(`${f} is not a file in the ADR directory ${store.adrDir}`);
       const name = baseName(inside);
       if (!known.has(name) && !isFile(inside)) throw new AdrError(`${f} not found in ${store.adrDir}`);
@@ -2133,9 +3060,6 @@ function buildIndex(adrs, linkPrefix = "") {
   }
   return rows.join("\n");
 }
-function countOf(haystack, needle) {
-  return haystack.split(needle).length - 1;
-}
 function cmdIndex(args) {
   const store = resolveStore(args);
   if (store.mode === "shared-cache") {
@@ -2144,32 +3068,19 @@ function cmdIndex(args) {
     );
   }
   const adrs = requireAdrs(store);
-  let target = args.output ?? path6.join(store.adrDir, "README.md");
-  if (!path6.isAbsolute(target)) target = path6.resolve(resolvePath(args.chdir ?? process.cwd()), target);
-  const rel = path6.relative(path6.dirname(target), store.adrDir).split(path6.sep).join("/");
+  let target = args.output ?? path9.join(store.adrDir, "README.md");
+  if (!path9.isAbsolute(target)) target = path9.resolve(resolvePath(args.chdir ?? process.cwd()), target);
+  const rel = path9.relative(path9.dirname(target), store.adrDir).split(path9.sep).join("/");
   const block = `${INDEX_START}
 ${buildIndex(adrs, rel)}
 ${INDEX_END}`;
   const original = isFile(target) ? readText(target) : "";
-  const starts = countOf(original, INDEX_START);
-  const ends = countOf(original, INDEX_END);
-  let updated;
-  if (starts === 1 && ends === 1 && original.indexOf(INDEX_START) < original.indexOf(INDEX_END)) {
-    const start = original.indexOf(INDEX_START);
-    const end = original.indexOf(INDEX_END);
-    updated = original.slice(0, start) + block + original.slice(end + INDEX_END.length);
-  } else if (starts === 0 && ends === 0) {
-    updated = original ? original.replace(/\n+$/, "") + "\n\n## Index\n\n" + block + "\n" : `# Architecture Decision Records
-
-${block}
-`;
-  } else {
-    throw new AdrError(
-      `${target} has ${starts} '${INDEX_START}' and ${ends} '${INDEX_END}' marker(s); restore exactly one pair (start before end) and run \`adrctl index\` again`
-    );
-  }
-  const norm = (s) => replaceAllLiteral(s, "\r\n", "\n");
-  if (norm(updated) === norm(original)) {
+  const updated = upsertBlock(original, block, { start: INDEX_START, end: INDEX_END }, {
+    file: target,
+    heading: "## Index",
+    newFile: "# Architecture Decision Records\n\n"
+  });
+  if (sameText(updated, original)) {
     emit(args, { file: target, changed: false }, () => out(`${target} is up to date`));
     return 0;
   }
@@ -2225,7 +3136,7 @@ function remoteDefaultBranch(url, cwd) {
 function cmdConnect(args) {
   const cwd = resolvePath(args.chdir ?? process.cwd());
   const root = gitToplevel(cwd) ?? cwd;
-  const target = path6.join(root, CONFIG_NAME);
+  const target = path9.join(root, CONFIG_NAME);
   if (exists(target) && !args.force) throw new AdrError(`${target} already exists (use --force to overwrite)`);
   const url = args.repoUrl ?? "";
   const detected = args.branch ? null : remoteDefaultBranch(url, root);
@@ -2247,16 +3158,16 @@ function cmdConnect(args) {
   return ok ? 0 : 1;
 }
 function locateAsset(...candidates) {
-  const here = path6.dirname(fileURLToPath(import.meta.url));
+  const here = path9.dirname(fileURLToPath(import.meta.url));
   for (const c of candidates) {
-    const p = path6.resolve(here, c);
+    const p = path9.resolve(here, c);
     if (exists(p)) return p;
   }
   return null;
 }
 function cmdInit(args) {
   const base = resolvePath(args.chdir ?? process.cwd());
-  const dest = resolvePath(path6.resolve(base, args.target ?? "."));
+  const dest = resolvePath(path9.resolve(base, args.target ?? "."));
   const template = locateAsset("../templates/adr-repo", "../../plugins/adr/templates/adr-repo");
   const self = locateAsset("adrctl.mjs", "../../plugins/adr/scripts/adrctl.mjs");
   if (!template || !isDir(template)) throw new AdrError("repository template (templates/adr-repo) not found next to adrctl");
@@ -2265,28 +3176,28 @@ function cmdInit(args) {
   const skipped = [];
   for (const rel0 of walkFiles(template)) {
     const rel = rel0.replace(/^decisions\//, `${adrDir}/`);
-    const dst = path6.join(dest, rel);
+    const dst = path9.join(dest, rel);
     if (exists(dst) && !args.force) {
       skipped.push(rel);
       continue;
     }
-    const text = replaceAllLiteral(replaceAllLiteral(readText(path6.join(template, rel0)), "{{date}}", today()), "{{dir}}", adrDir);
+    const text = replaceAllLiteral(replaceAllLiteral(readText(path9.join(template, rel0)), "{{date}}", today()), "{{dir}}", adrDir);
     writeText(dst, text);
     created.push(rel);
   }
-  const tool = path6.join(dest, "tools", "adrctl.mjs");
+  const tool = path9.join(dest, "tools", "adrctl.mjs");
   if (self && (!exists(tool) || args.force)) {
-    fs4.mkdirSync(path6.dirname(tool), { recursive: true });
-    fs4.copyFileSync(self, tool);
+    fs5.mkdirSync(path9.dirname(tool), { recursive: true });
+    fs5.copyFileSync(self, tool);
     created.push("tools/adrctl.mjs");
   }
-  const cfg = path6.join(dest, CONFIG_NAME);
+  const cfg = path9.join(dest, CONFIG_NAME);
   if (!exists(cfg) || args.force) {
     writeText(cfg, JSON.stringify({ dir: adrDir }, null, 2) + "\n");
     created.push(CONFIG_NAME);
   }
-  if (!exists(path6.join(dest, ".git"))) {
-    fs4.mkdirSync(dest, { recursive: true });
+  if (!exists(path9.join(dest, ".git"))) {
+    fs5.mkdirSync(dest, { recursive: true });
     git(["init", "--quiet", "-b", DEFAULT_BRANCH], dest);
     created.push(".git (git init)");
   }
@@ -2450,6 +3361,59 @@ var COMMANDS = [
     ]
   },
   { name: "pending", help: "list in-flight ADR proposals (unmerged adr/* branches)", run: cmdPending },
+  {
+    name: "import",
+    help: "adopt ADRs from a decision pack (JSON-ADR) as proposals, or check imported ones against it",
+    run: cmdImport,
+    positionals: [
+      { key: "source", name: "SOURCE", arity: "one", help: "JSON-ADR file, directory or repository containing one, or git URL" }
+    ],
+    options: [
+      { flag: "select", key: "select", kind: "list", metavar: "ENTRIES", help: "entries to import: number, title, or source id (comma-separated)" },
+      { flag: "list", key: "list", kind: "boolean", help: "show the pack's entries and which are already imported" },
+      { flag: "check", key: "check", kind: "boolean", help: "report imported ADRs the pack has changed or dropped (exit 1)" },
+      { flag: "dry-run", key: "dryRun", kind: "boolean", help: "print the ADRs that would be created, write nothing" },
+      { flag: "pack-path", key: "packPath", kind: "string", metavar: "PATH", help: "pack file inside the directory or repository (default pack.json or adr-pack/pack.json)" },
+      { flag: "ref", key: "ref", kind: "string", metavar: "REF", help: "branch, tag or commit of a git source (default: its default branch)" },
+      { flag: "no-worktree", key: "noWorktree", kind: "boolean", help: "write into the store directly, no branch (not for the shared cache)" }
+    ]
+  },
+  {
+    name: "export",
+    help: "write ADRs as JSON-ADR v1 (the adrs interchange format; also the decision-pack format)",
+    run: cmdExport,
+    positionals: [{ key: "ids", name: "ID", arity: "many", help: "ADRs to export (default: all)" }],
+    options: [
+      { flag: "status", key: "status", kind: "list", metavar: "STATUS", help: "only ADRs with these statuses" },
+      { flag: "output", key: "output", kind: "string", metavar: "FILE", help: "write to FILE instead of standard output" },
+      { flag: "base-url", key: "baseUrl", kind: "string", metavar: "URL", help: "set each source_uri to URL/<file name>" },
+      { flag: "name", key: "repoName", kind: "string", metavar: "NAME", help: "repository (pack) name to record" },
+      { flag: "format", key: "format", kind: "string", metavar: "FORMAT", choices: ["json-adr"], help: "json-adr (the only format)" },
+      {
+        flag: "adrs-compat",
+        key: "adrsCompat",
+        kind: "boolean",
+        help: "write consequences as one string, the only form `adrs import json` (0.12) accepts; not schema-valid"
+      }
+    ]
+  },
+  {
+    name: "detect",
+    help: "report the ADR tooling and conventions a repository already uses",
+    run: cmdDetect
+  },
+  {
+    name: "agents",
+    help: "keep the governing ADRs in AGENTS.md / CLAUDE.md as a generated block",
+    run: cmdAgents,
+    options: [
+      { flag: "file", key: "file", kind: "list", metavar: "FILE", help: "instruction file(s) to update (default: existing AGENTS.md and CLAUDE.md)" },
+      { flag: "check", key: "check", kind: "boolean", help: "exit 1 if a block is out of date, write nothing" },
+      { flag: "nested", key: "nested", kind: "boolean", help: "put path-scoped ADRs in instruction files in the directories they govern" },
+      { flag: "max", key: "max", kind: "int", metavar: "N", help: `most decisions listed per file (default 30)` },
+      { flag: "no-global", key: "noGlobal", kind: "boolean", help: "omit organisation-wide ADRs" }
+    ]
+  },
   {
     name: "cleanup",
     help: "remove worktrees for merged proposals",

@@ -1,20 +1,26 @@
 // The MADR 4 template used by `adrctl new` unless the ADR repository provides its own
 // (<dir>/template.md or .adr-template.md). Only {{title}} is substituted; front matter
 // values are set afterwards with setFrontMatter.
+//
+// Front matter stays plain `key: value` lines with no inline comments: Structurizr's MADR
+// importer reads `status:`/`date:` line by line and would take a comment as part of the
+// value. `number` is there because adrs skips MADR files whose front matter lacks it.
+// Field documentation lives in reference/conventions.md.
 
 export const DEFAULT_TEMPLATE = [
   "---",
-  "status: proposed  # proposed | accepted | rejected | deprecated | superseded",
-  "date: 2000-01-01  # date of the last status change (YYYY-MM-DD)",
-  "decision-makers: []  # people or roles who own and approve this decision",
-  "consulted: []  # subject-matter experts consulted (two-way communication)",
-  "informed: []  # people or teams kept up to date (one-way communication)",
-  "tags: []  # topics used for retrieval, e.g. [database, messaging]",
-  'repos: ["*"]  # code repositories this decision governs (globs on repo name)',
-  "paths: []  # file globs inside those repos; [] means the whole repo",
-  "supersedes: []  # ADRs this decision replaces, e.g. [ADR-0007]",
-  "superseded-by:  # set when status becomes superseded",
-  "related: []  # other relevant ADRs",
+  "number: 0",
+  "status: proposed",
+  "date: 2000-01-01",
+  "decision-makers: []",
+  "consulted: []",
+  "informed: []",
+  "tags: []",
+  'repos: ["*"]',
+  "paths: []",
+  "supersedes: []",
+  "superseded-by:",
+  "related: []",
   "---",
   "",
   "# {{title}}",

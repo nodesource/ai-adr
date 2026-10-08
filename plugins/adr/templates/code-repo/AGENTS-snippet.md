@@ -15,6 +15,6 @@ the shared ADR repository configured in `.adr.json`.
 - Code reviews include an ADR compliance check against the `### Confirmation`
   rules of the governing ADRs.
 
-With the `adr` Claude Code plugin installed, the `adr-consult`, `adr-author`,
+With the `adr` Claude Code plugin installed, the `adr-consult`, `adr-author`, `adr-import`, `adr-reconcile`,
 `adr-lifecycle`, `adr-review` and `adr-review-proposal` skills do this for you.
 Without it, run `node <path-to>/adrctl.mjs --help` (Node 20+).

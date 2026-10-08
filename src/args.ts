@@ -51,6 +51,17 @@ export interface Args {
   target?: string;
   ref?: string;
   requireDecided?: boolean;
+  // export / import / agents
+  source?: string;
+  packPath?: string;
+  select?: string[];
+  list?: boolean;
+  baseUrl?: string;
+  repoName?: string;
+  adrsCompat?: boolean;
+  file?: string[];
+  nested?: boolean;
+  max?: number;
 }
 
 export function emit(args: Args, data: unknown, text: () => void): void {

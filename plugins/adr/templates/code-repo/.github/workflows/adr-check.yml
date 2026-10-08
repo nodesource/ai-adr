@@ -46,6 +46,15 @@ jobs:
           cat ../adr-comment.md >> "$GITHUB_STEP_SUMMARY"
           # Hidden marker so the next run updates this comment and no other.
           printf '\n<!-- adrctl:governing-adrs -->\n' >> ../adr-comment.md
+      - name: Check the decisions block in agent instruction files
+        working-directory: code
+        run: |
+          # A warning, not a failure: an ADR merged in the shared repository should not
+          # break every code repository's CI at once. `adrctl agents` updates the block.
+          if [ -f AGENTS.md ] || [ -f CLAUDE.md ]; then
+            node ../adrs/tools/adrctl.mjs agents --check --offline \
+              || echo "::warning::The ADR block in AGENTS.md/CLAUDE.md is out of date. Run 'adrctl agents' and commit the result."
+          fi
       - name: Post or update PR comment
         if: github.event.pull_request.head.repo.full_name == github.repository
         working-directory: code
@@ -85,7 +94,7 @@ jobs:
       - uses: anthropics/claude-code-action@v1
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
-          plugin_marketplaces: "https://github.com/YOUR-ORG/ai-adr.git"
+          plugin_marketplaces: "https://github.com/nodesource/ai-adr.git"
           plugins: "adr@ai-adr"
           prompt: |
             /adr:adr-review origin/${{ github.base_ref }}

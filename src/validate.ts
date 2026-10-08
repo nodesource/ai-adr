@@ -86,6 +86,14 @@ export function validateAdrs(adrs: readonly Adr[], adrDir: string, opts: Validat
     const date = String(a.meta["date"] ?? "");
     if (!date) add("error", a, "missing 'date' in front matter");
     else if (!DATE_RE.test(date)) add("error", a, `date '${date}' is not YYYY-MM-DD`);
+    const declared = a.meta["number"];
+    if (declared != null && declared !== "") {
+      if (Array.isArray(declared) || !/^\d+$/.test(declared)) {
+        add("error", a, `'number' must be a whole number, not '${String(declared)}'`);
+      } else if (Number.parseInt(declared, 10) !== a.number) {
+        add("error", a, `front matter number ${declared} does not match the file name (${fmtId(a.number)})`);
+      }
+    }
     const reviewBy = String(a.meta["review-by"] ?? "");
     if (reviewBy && DATE_RE.test(reviewBy) && reviewBy < today() && status === "accepted") {
       add("warning", a, `review-by date ${reviewBy} has passed; revisit this decision`);
