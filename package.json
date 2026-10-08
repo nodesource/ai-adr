@@ -1,0 +1,28 @@
+{
+  "name": "adrctl",
+  "version": "0.2.0",
+  "description": "Manage a team's shared Architecture Decision Records (MADR) in git, built for AI coding agents.",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "adrctl": "plugins/adr/scripts/adrctl.mjs"
+  },
+  "files": [
+    "plugins/adr/scripts/adrctl.mjs",
+    "plugins/adr/templates/"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p .",
+    "test": "node scripts/build.mjs && node --test --test-reporter=spec --test-timeout=180000 \"tests/*.test.ts\"",
+    "check": "npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
+  }
+}

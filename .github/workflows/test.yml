@@ -1,0 +1,49 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node: [22, 24]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: Committed bundle matches src/
+        shell: bash
+        run: |
+          git diff --exit-code -- plugins/adr/scripts/adrctl.mjs \
+            || { echo "::error::plugins/adr/scripts/adrctl.mjs is stale. Run 'npm run build' and commit it."; exit 1; }
+
+  # The bundle targets Node 20; the test suite itself needs Node >= 22.18 for .ts files.
+  bundle-on-node-20:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Smoke-test the committed bundle
+        run: |
+          A=plugins/adr/scripts/adrctl.mjs
+          node $A --version
+          node $A init "$RUNNER_TEMP/adrs" --json > /dev/null
+          node $A -C "$RUNNER_TEMP/adrs" validate --strict
+          node $A -C "$RUNNER_TEMP/adrs" new "Smoke test decision" --tags ci
+          node $A -C "$RUNNER_TEMP/adrs" list --json

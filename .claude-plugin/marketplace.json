@@ -1,0 +1,14 @@
+{
+  "name": "ai-adr",
+  "owner": { "name": "Bryce Baril" },
+  "metadata": {
+    "description": "Agent skills for building, sharing and enforcing Architecture Decision Records as a team."
+  },
+  "plugins": [
+    {
+      "name": "adr",
+      "source": "./plugins/adr",
+      "description": "Consult, propose, manage and review team ADRs stored in a shared git repository."
+    }
+  ]
+}
