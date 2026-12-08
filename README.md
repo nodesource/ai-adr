@@ -270,3 +270,7 @@ tests/interop.test.ts               JSON-ADR, packs, detect, agents (ADRS_BIN=..
 tests/fixtures/                     the JSON-ADR v1 schema, from adrs
 scripts/build.mjs                   esbuild bundling
 ```
+
+## License
+
+[MIT](LICENSE), © NodeSource.

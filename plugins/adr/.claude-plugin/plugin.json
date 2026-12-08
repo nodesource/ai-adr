@@ -2,6 +2,7 @@
   "name": "adr",
   "version": "0.3.0",
   "description": "Team Architecture Decision Records in a shared git repository: consult, propose, manage and review ADRs, and check code changes against them.",
+  "license": "MIT",
   "author": {
     "name": "Bryce Baril"
   },
